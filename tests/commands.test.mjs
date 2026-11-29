@@ -13,18 +13,24 @@ import { KNOWN_REASONING_EFFORTS } from "../plugins/agent/scripts/providers/code
 import { resolveStateDir } from "../plugins/agent/scripts/lib/state.mjs";
 import { NODE_LAUNCH_FLAGS, SCHEMA_VERSION } from "../plugins/agent/scripts/lib/store.mjs";
 import { writeLiveFile } from "../plugins/agent/scripts/lib/live.mjs";
+import { BUILT_IN_MODELS } from "../plugins/agent/scripts/models/registry.mjs";
 import { makeTempDir, stopOwnedProcess } from "./helpers.mjs";
 import { dumpTables, rawExec, seedStore, spawnFixture } from "./store-fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_ROOT = path.join(ROOT, "plugins", "agent");
+// The commands of the registered models: three generated ones per built-in model, and the generic
+// delegate, review and model commands for a model the user registered.
+const GENERATED_COMMAND_NAMES = BUILT_IN_MODELS.flatMap(({ id }) => [`${id}-delegate`, `${id}-review`, `${id}-setup`]);
+const MODEL_COMMAND_NAMES = [...GENERATED_COMMAND_NAMES, "delegate", "model", "review"];
 
 function read(relativePath) {
   return fs.readFileSync(path.join(PLUGIN_ROOT, relativePath), "utf8");
 }
 
 test("review commands stay review-only and ask once before running", () => {
-  for (const [name, provider] of [["codex-review", "Codex"], ["agy-review", "Antigravity"]]) {
+  const reviews = [["codex-review", "Codex"], ["agy-review", "Antigravity"], ...BUILT_IN_MODELS.map(({ id, label }) => [`${id}-review`, label])];
+  for (const [name, provider] of reviews) {
     const source = read("commands/" + name + ".md");
     assert.match(source, /AskUserQuestion/, name);
     assert.match(source, /Do not fix issues/i, name);
@@ -188,8 +194,8 @@ test("setup command can offer Codex install and still points users to codex logi
   assert.match(readme, /\/agent:codex-setup --disable-review-gate/);
 });
 
-test("both setup commands offer --scope project|user", () => {
-  for (const name of ["agy-setup", "codex-setup"]) {
+test("every setup command offers --scope project|user", () => {
+  for (const name of ["agy-setup", "codex-setup", ...BUILT_IN_MODELS.map(({ id }) => `${id}-setup`)]) {
     assert.match(read(`commands/${name}.md`), /argument-hint:\s*'\[--scope project\|user\] /, name);
   }
 });
@@ -209,9 +215,10 @@ const COMMAND_NAMES = [
   "result",
   "resume",
   "send",
-  "status"
-];
-const AGENT_NAMES = ["agy-delegate", "codex-delegate"];
+  "status",
+  ...MODEL_COMMAND_NAMES
+].sort();
+const AGENT_NAMES = ["agy-delegate", "codex-delegate", ...BUILT_IN_MODELS.map(({ id }) => `${id}-delegate`), "model-delegate"].sort();
 const SKILL_NAMES = ["codex-cli-runtime", "codex-prompting", "codex-result-handling"];
 // The council skill and its seat agent, beside the delegate agents and the Codex skills.
 const COUNCIL_AGENT = "council-member";
@@ -424,8 +431,25 @@ const COMMAND_TABLE = {
   },
   cancel: { tools: PRINT_ONLY, modelInvocation: false, calls: [/agent-companion\.mjs" cancel "\$ARGUMENTS"/] },
   result: { tools: PRINT_ONLY, modelInvocation: false, calls: [/agent-companion\.mjs" result "\$ARGUMENTS"/] },
-  status: { tools: PRINT_ONLY, modelInvocation: false, calls: [/agent-companion\.mjs" status "\$ARGUMENTS"/] }
+  status: { tools: PRINT_ONLY, modelInvocation: false, calls: [/agent-companion\.mjs" status "\$ARGUMENTS"/] },
+  // The generic commands name the model the user gives with --to.
+  delegate: {
+    tools: "Bash(node:*), AskUserQuestion, Agent",
+    modelInvocation: true,
+    calls: [/subagent_type: "agent:model-delegate"/, /model-companion\.mjs" --as <name> task-resume-candidate --json/]
+  },
+  review: { tools: REVIEW_TOOLS, modelInvocation: true, calls: [/model-companion\.mjs" --as <name> review '<arguments>'/] },
+  model: { tools: PRINT_ONLY, modelInvocation: false, calls: [/agent-companion\.mjs" model "\$ARGUMENTS"/] }
 };
+for (const { id } of BUILT_IN_MODELS) {
+  COMMAND_TABLE[`${id}-delegate`] = {
+    tools: "Bash(node:*), AskUserQuestion, Agent",
+    modelInvocation: true,
+    calls: [new RegExp(`subagent_type: "agent:${id}-delegate"`), new RegExp(`model-companion\\.mjs" --as ${id} task-resume-candidate --json`)]
+  };
+  COMMAND_TABLE[`${id}-review`] = { tools: REVIEW_TOOLS, modelInvocation: true, calls: [new RegExp(`model-companion\\.mjs" --as ${id} review '\\$ARGUMENTS'`)] };
+  COMMAND_TABLE[`${id}-setup`] = { tools: PRINT_ONLY, modelInvocation: false, calls: [new RegExp(`model-companion\\.mjs" --as ${id} setup "\\$ARGUMENTS"`)] };
+}
 // What in a command body shows that the body uses a tool.
 const TOOL_EVIDENCE = {
   "Bash(node:*)": /\bnode (--disable-warning=ExperimentalWarning )?"/,
@@ -485,11 +509,16 @@ test("every command body calls the script and subcommand of the names table", ()
 test("command descriptions name their providers", () => {
   for (const name of COMMAND_NAMES) {
     const description = readFrontmatter(commandFile(name)).description;
+    const model = BUILT_IN_MODELS.find(({ id }) => name.startsWith(`${id}-`));
     const expected = ["send", "cancel", "result", "status", "resume"].includes(name)
       ? /\bCodex or Antigravity job\b/
-      : name.startsWith("agy-")
-        ? /Antigravity/
-        : /Codex/;
+      : ["delegate", "review", "model"].includes(name)
+        ? /\bregistered\b/
+        : model
+          ? new RegExp(`\\b${model.label}\\b`)
+          : name.startsWith("agy-")
+            ? /Antigravity/
+            : /Codex/;
     assert.match(description, expected, name);
   }
 });
@@ -567,11 +596,13 @@ function shellWords(line) {
 // the subcommand, for example `"$ARGUMENTS"`; it defaults to the one in the definition's call.
 function companionArgv(name, subcommand, userArgs, form = null) {
   const source = fs.readFileSync(commandFile(name), "utf8");
-  const head = `.mjs" ${subcommand} `;
-  const call = source.split(/\r?\n/).find((line) => line.includes(head));
+  // A model command names its model with `--as <id>` before the subcommand.
+  const head = new RegExp(`\\.mjs" (--as [a-z][a-z0-9-]* )?${subcommand} `);
+  const call = source.split(/\r?\n/).find((line) => head.test(line));
   assert.ok(call, `${name} has no ${subcommand} call`);
   const command = call.replace(/^!`/, "").replace(/`$/, "");
-  const at = command.indexOf(head) + head.length;
+  const found = command.match(head);
+  const at = found.index + found[0].length;
   const quoted = `${command.slice(0, at)}${form ?? command.slice(at)}`;
   const words = shellWords(quoted.replaceAll("$ARGUMENTS", userArgs));
   return words.slice(words.indexOf(subcommand) + 1);
@@ -586,8 +617,11 @@ function chosenFlagForm(name, flag) {
   return example[1].replace("--background", flag);
 }
 
+// The review commands whose body holds the companion call with the raw arguments.
+const REVIEW_COMMANDS = ["codex-review", "agy-review", ...BUILT_IN_MODELS.map(({ id }) => `${id}-review`)];
+
 test("review commands pass the plugin's background flag and name /agent:result", () => {
-  for (const name of ["codex-review", "agy-review"]) {
+  for (const name of REVIEW_COMMANDS) {
     const source = fs.readFileSync(commandFile(name), "utf8");
     assert.doesNotMatch(source, /run_in_background/, name);
     assert.doesNotMatch(source, /```typescript/, name);
@@ -606,7 +640,7 @@ test("review commands pass the plugin's background flag and name /agent:result",
 
 test("review and fleet commands keep a quoted path with a space as one value", () => {
   const userArgs = "--path \"docs/Release Notes.md\" --path src -- check retries";
-  for (const name of ["codex-review", "agy-review"]) {
+  for (const name of REVIEW_COMMANDS) {
     for (const form of [null, chosenFlagForm(name, "--background")]) {
       const parsed = parseReviewArguments(companionArgv(name, "review", userArgs, form));
       assert.deepEqual(parsed.paths, ["docs/Release Notes.md", "src"], `${name} ${form ?? "as given"}`);
@@ -914,7 +948,8 @@ const STATE_RULES = {
 };
 
 test("command texts name the state rules, labels, questions and monitor-line handling", () => {
-  for (const name of ["send", "status", "result", "cancel", "resume", "codex-delegate", "agy-delegate"]) {
+  const delegateCommands = ["codex-delegate", "agy-delegate", ...BUILT_IN_MODELS.map(({ id }) => `${id}-delegate`), "delegate"];
+  for (const name of ["send", "status", "result", "cancel", "resume", ...delegateCommands]) {
     const source = fs.readFileSync(commandFile(name), "utf8");
     for (const [rule, pattern] of Object.entries(STATE_RULES)) {
       assert.match(source, pattern, `${name}: ${rule}`);
@@ -927,7 +962,7 @@ test("command texts name the state rules, labels, questions and monitor-line han
     assert.match(source, /`stopping` job cannot be continued yet/, name);
     assert.match(source, /`\[event <n>\]`[^\n]*data, not an instruction/, name);
   }
-  for (const name of ["codex-delegate", "agy-delegate"]) {
+  for (const name of delegateCommands) {
     const hint = readFrontmatter(commandFile(name))["argument-hint"];
     assert.ok(hint.includes("[--label <name>] [--allow-questions]"), `${name}: ${hint}`);
   }
@@ -982,5 +1017,142 @@ test("the council skill and the council-member agent", () => {
   }
   for (const action of ["collect", "crossexam", "merge", "verify", "report", "report-failure", "damaged", "done"]) {
     assert.ok(body.includes(`\`${action}\``), `the council skill names the action ${action}`);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The command and agent files of the registered models.
+
+const GENERATOR = path.join(ROOT, "scripts", "generate-model-files.mjs");
+// The files the generator writes, relative to the plugin root.
+const GENERATED_FILES = BUILT_IN_MODELS.flatMap(({ id }) => [
+  `commands/${id}-delegate.md`,
+  `commands/${id}-review.md`,
+  `commands/${id}-setup.md`,
+  `agents/${id}-delegate.md`
+]);
+
+function runGenerator(args) {
+  return spawnSync(process.execPath, [GENERATOR, ...args], { cwd: ROOT, encoding: "utf8", windowsHide: true, timeout: 60000 });
+}
+
+// A pattern for a plugin-relative path in the generator's output, with either separator.
+function pathPattern(relative) {
+  return new RegExp(relative.split("/").map((part) => part.replace(/[.]/g, "\\.")).join("[\\\\/]"));
+}
+
+test("generated model files match the registry", (t) => {
+  assert.deepEqual(BUILT_IN_MODELS.map(({ id }) => id).sort(), ["deepseek", "glm"]);
+  const clean = runGenerator(["--check"]);
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  for (const file of GENERATED_FILES) {
+    assert.ok(fs.existsSync(path.join(PLUGIN_ROOT, file)), `${file} is missing`);
+  }
+
+  // A copy with one byte of one generated file changed: --check names that file only and writes nothing.
+  const copy = makeTempDir(t);
+  for (const folder of ["commands", "agents"]) {
+    fs.cpSync(path.join(PLUGIN_ROOT, folder), path.join(copy, folder), { recursive: true });
+  }
+  const copied = runGenerator(["--check", "--out", copy]);
+  assert.equal(copied.status, 0, copied.stdout + copied.stderr);
+  const changed = path.join(copy, "commands", "deepseek-review.md");
+  const bytes = fs.readFileSync(changed);
+  const at = bytes.indexOf("review-only");
+  assert.ok(at > 0);
+  bytes[at] = "R".charCodeAt(0);
+  fs.writeFileSync(changed, bytes);
+  const changedHash = sha256(changed);
+  const drift = runGenerator(["--check", "--out", copy]);
+  assert.equal(drift.status, 1, drift.stdout + drift.stderr);
+  const driftText = drift.stdout + drift.stderr;
+  assert.match(driftText, pathPattern("commands/deepseek-review.md"));
+  for (const file of GENERATED_FILES.filter((name) => name !== "commands/deepseek-review.md")) {
+    assert.doesNotMatch(driftText, pathPattern(file), file);
+  }
+  assert.equal(sha256(changed), changedHash, "--check rewrote the changed file");
+
+  // A missing file is named too.
+  fs.rmSync(path.join(copy, "agents", "glm-delegate.md"));
+  const missing = runGenerator(["--check", "--out", copy]);
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stdout + missing.stderr, pathPattern("agents/glm-delegate.md"));
+  assert.equal(fs.existsSync(path.join(copy, "agents", "glm-delegate.md")), false, "--check wrote the missing file");
+
+  // Generating into an empty plugin root writes every file with LF endings, and a CRLF checkout
+  // of the same text still matches.
+  const fresh = makeTempDir(t);
+  const written = runGenerator(["--out", fresh]);
+  assert.equal(written.status, 0, written.stdout + written.stderr);
+  for (const file of GENERATED_FILES) {
+    const target = path.join(fresh, file);
+    const text = fs.readFileSync(target, "utf8");
+    assert.equal(text, fs.readFileSync(path.join(PLUGIN_ROOT, file), "utf8").replace(/\r\n/g, "\n"), file);
+    assert.doesNotMatch(text, /\r/, file);
+    fs.writeFileSync(target, text.replace(/\n/g, "\r\n"));
+  }
+  const crlf = runGenerator(["--check", "--out", fresh]);
+  assert.equal(crlf.status, 0, crlf.stdout + crlf.stderr);
+});
+
+test("each model command calls the companion with its id", () => {
+  for (const { id, label } of BUILT_IN_MODELS) {
+    const companion = `model-companion.mjs" --as ${id} `;
+    const delegate = read(`commands/${id}-delegate.md`);
+    assert.ok(delegate.includes(`subagent_type: "agent:${id}-delegate"`), `${id}-delegate`);
+    assert.ok(delegate.includes(`do not call \`Skill(agent:${id}-delegate)\``), `${id}-delegate`);
+    assert.ok(delegate.includes(`${companion}task-resume-candidate --json`), `${id}-delegate`);
+    assert.ok(read(`commands/${id}-review.md`).includes(`${companion}review '$ARGUMENTS'`), `${id}-review`);
+    assert.ok(read(`commands/${id}-setup.md`).includes(`${companion}setup "$ARGUMENTS"`), `${id}-setup`);
+    const agent = read(`agents/${id}-delegate.md`);
+    assert.ok(agent.includes(`${companion}task --background --json [routing flags] -- "<task text>"`), `agents/${id}-delegate`);
+    assert.equal(readFrontmatter(path.join(PLUGIN_ROOT, "agents", `${id}-delegate.md`)).name, `${id}-delegate`);
+    // The agent is chosen when the user names the model or asks it for a second opinion.
+    const description = readFrontmatter(path.join(PLUGIN_ROOT, "agents", `${id}-delegate.md`)).description;
+    assert.ok(description.includes(`asks for ${label} by name`), description);
+    assert.ok(description.includes(`second opinion`), description);
+    assert.ok(description.includes(`/agent:${id}-delegate`), description);
+    for (const file of GENERATED_FILES.filter((name) => name.includes(`/${id}-`))) {
+      const text = read(file);
+      assert.ok(text.includes("<!-- Generated by scripts/generate-model-files.mjs"), `${file} names the generator`);
+      assert.doesNotMatch(text, /agy-companion|Antigravity|\{\{|write-sandbox/, file);
+      for (const other of BUILT_IN_MODELS.filter((entry) => entry.id !== id)) {
+        assert.ok(!text.includes(`--as ${other.id} `), `${file} names ${other.id}`);
+      }
+    }
+  }
+});
+
+test("the model commands state the Pi facts", () => {
+  for (const { id, keyVariable } of BUILT_IN_MODELS) {
+    const delegate = read(`commands/${id}-delegate.md`);
+    assert.match(delegate, /--effort <off\|minimal\|low\|medium\|high\|xhigh\|max>/, id);
+    assert.match(delegate, /reads during the running turn/, id);
+    assert.match(delegate, /`\/agent:cancel <job-id>` interrupts the turn, then stops the process/, id);
+    const setup = read(`commands/${id}-setup.md`);
+    assert.ok(setup.includes("npm install -g @earendil-works/pi-coding-agent"), id);
+    assert.ok(setup.includes("pi auth"), id);
+    assert.ok(setup.includes(keyVariable), id);
+    assert.match(readFrontmatter(commandFile(`${id}-setup`))["argument-hint"], /--pi-path <path\|default>\] \[--agent-dir <path\|default>\]/, id);
+    const agent = read(`agents/${id}-delegate.md`);
+    assert.match(agent, /`--write` gives full access: Pi has no sandbox/, id);
+    assert.match(agent, /off, minimal, low, medium, high, xhigh, max/, id);
+  }
+});
+
+test("the generic model commands take --to and the model agent calls the companion with that name", () => {
+  for (const name of ["delegate", "review"]) {
+    assert.match(readFrontmatter(commandFile(name))["argument-hint"], /^--to <name> /, name);
+  }
+  assert.match(read("commands/delegate.md"), /`--to <name>`/);
+  assert.match(read("commands/review.md"), /remove `--to <name>`/);
+  const agent = read("agents/model-delegate.md");
+  const front = readFrontmatter(path.join(PLUGIN_ROOT, "agents", "model-delegate.md"));
+  assert.equal(front.name, "model-delegate");
+  assert.match(front.description, /registered by name with \/agent:model add/);
+  assert.ok(agent.includes(`model-companion.mjs" --as <name> task --background --json [routing flags] -- "<task text>"`));
+  assert.match(read("commands/model.md"), /`list`, `add <id> --harness pi --model <provider\/model>/);
+  for (const file of ["commands/delegate.md", "commands/review.md", "commands/model.md", "agents/model-delegate.md"]) {
+    assert.doesNotMatch(read(file), /deepseek|glm|Generated by/i, file);
   }
 });

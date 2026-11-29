@@ -552,6 +552,89 @@ cleanly, and the assumption that no MCP server is configured for agy; see
 /agent:agy-setup --scope user --write-sandbox danger-full-access
 ```
 
+## Models
+
+DeepSeek and GLM are built-in models, and you can register others by name. Every one of them
+runs through the Pi coding agent, which you install yourself:
+
+```bash
+npm install -g @earendil-works/pi-coding-agent
+```
+
+The key stays with Pi: sign in with `pi auth`, or set the model's environment variable, such as
+`DEEPSEEK_API_KEY` or `ZAI_API_KEY`. The plugin stores no key. Pi has no sandbox, so `--write` on
+these models means full access; without `--write` the model has reading tools only. While a job
+runs, `/agent:send` gives the model a message that it reads during the running turn, after the
+tool calls in progress, and `/agent:cancel` interrupts the turn, then stops the process. The
+effort levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
+
+### `/agent:deepseek-delegate`
+
+Hands a task to DeepSeek through the `agent:deepseek-delegate` subagent. It works like
+`/agent:agy-delegate` and takes the same flags: the subagent starts the job in the background,
+waits for it, and returns the result. Asking Claude for a second opinion from DeepSeek also
+selects this subagent.
+
+```bash
+/agent:deepseek-delegate investigate why the build is failing in CI
+```
+
+### `/agent:deepseek-review`
+
+Runs a read-only review with DeepSeek. It takes the flags of `/agent:agy-review`.
+
+### `/agent:deepseek-setup`
+
+Reports whether Pi is installed and whether DeepSeek can run through it, and what is missing if
+not. It accepts `--scope project|user`, `--model <provider/model|default>`, `--effort <level>`,
+`--pi-path <path|default>`, `--agent-dir <path|default>` and `--json`.
+
+### `/agent:glm-delegate`
+
+Hands a task to GLM through the `agent:glm-delegate` subagent, as `/agent:deepseek-delegate` does
+for DeepSeek.
+
+### `/agent:glm-review`
+
+Runs a read-only review with GLM. It takes the flags of `/agent:agy-review`.
+
+### `/agent:glm-setup`
+
+Reports whether Pi is installed and whether GLM can run through it. It takes the flags of
+`/agent:deepseek-setup`.
+
+### `/agent:model`
+
+Lists the registered models, or adds or removes a model that runs through Pi. A built-in model
+cannot be removed.
+
+```bash
+/agent:model list
+/agent:model add kimi --harness pi --model kimi-coding/k2 --label Kimi
+/agent:model remove kimi
+```
+
+`add` also takes `--family <id>` and `--key-variable <NAME>`, the environment variable that holds
+the key, which is used only in messages.
+
+### `/agent:delegate`
+
+Hands a task to a registered model named with `--to <name>`, through the `agent:model-delegate`
+subagent. It takes the flags of `/agent:deepseek-delegate`.
+
+```bash
+/agent:delegate --to kimi investigate the flaky integration test
+```
+
+### `/agent:review`
+
+Runs a read-only review with a registered model named with `--to <name>`. It takes the flags of
+`/agent:agy-review`.
+
+```bash
+/agent:review --to kimi --stance critical
+```
+
 ## Models and effort
 
 The plugin chooses the model and the effort of a Codex job in this order. The first rule that applies wins, and the job record keeps the choice and its source.
