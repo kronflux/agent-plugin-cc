@@ -49,7 +49,7 @@ Operating rules:
 - Leave `--effort` unset unless the user explicitly asks for a specific reasoning effort.
 - Leave the model unset unless the user explicitly asks for one. Pass `--model` only when the user names a Pi model id such as `provider/model`.
 - Leave `--resume` and `--fresh` in the forwarded request. The subagent handles that routing when it builds the `task` command.
-- If the helper reports that Pi is missing or that {{LABEL}} has no key, stop and tell the user to run `/agent:{{ID}}-setup`.
+- If the subagent's output says Pi is missing or that {{LABEL}} has no key, show that output and tell the user to run `/agent:{{ID}}-setup`.
 - If the user did not supply a request and did not pass `--from-last-review`, ask what {{LABEL}} should investigate or fix.
 
 Job states and the command each one calls for:

@@ -571,8 +571,8 @@ effort levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 The plugin starts Pi with its extensions, skills, prompt templates, context files and MCP servers
 off, so the model gets a small first request. Measured with Pi 1.7.0 and an OpenAI tokenizer, the
 system prompt and tool definitions take about 1,200 tokens for a read-only job and about 1,800 for a
-write job, before the task text. The plugin is tested with Pi 1.7; a job on another version runs and
-its result carries a warning line. Job sessions are kept in the plugin's data folder, apart from
+write job, before the task text. The plugin is tested with Pi 1.7.0. A job on a Pi version below
+1.7.0, or from 2.0.0 on, still runs, and its result carries a warning line. Job sessions are kept in the plugin's data folder, apart from
 your own Pi sessions.
 
 ### `/agent:deepseek-delegate`

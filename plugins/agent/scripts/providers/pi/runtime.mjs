@@ -24,7 +24,8 @@ export const PI_ISOLATION_FLAGS = Object.freeze(["--no-extensions", "--no-skills
 
 const TEST_ENTRY_ENV = "AGENT_PLUGIN_TEST_PI_ENTRY";
 const SCRIPT_FILE = /\.(c|m)?js$/i;
-const LIST_MODELS_TIMEOUT_MS = 60000;
+// Below the 30 s a provider check gives its companion, so the listing ends before its parent is stopped.
+export const PI_LIST_MODELS_TIMEOUT_MS = 20000;
 
 function isFile(target) {
   try {
@@ -128,16 +129,21 @@ function resolveTarget(target) {
   return null;
 }
 
-// The `pi` command on PATH: `pi.cmd` (or another PATHEXT form) on Windows, an executable file
-// named `pi` elsewhere.
+// Pi's script from the first `pi` command on PATH that resolves to one: `pi.cmd` (or another
+// PATHEXT form) on Windows, a file named `pi` elsewhere. A `pi` that leads to no Pi script, such
+// as a standalone executable, is passed over for the next folder.
 function piOnPath(env) {
+  let found = null;
+  const resolves = (candidate) => {
+    found = isFile(candidate) ? resolveTarget(candidate) : null;
+    return found !== null;
+  };
   if (process.platform === "win32") {
-    return findWindowsExecutable("pi", env);
+    return findWindowsExecutable("pi", env, { fileExists: resolves }) ? found : null;
   }
   for (const folder of String(env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-    const candidate = path.join(folder, "pi");
-    if (isFile(candidate)) {
-      return candidate;
+    if (resolves(path.join(folder, "pi"))) {
+      return found;
     }
   }
   return null;
@@ -145,7 +151,7 @@ function piOnPath(env) {
 
 /**
  * Finds Pi's script: the test-only entry variable first, then the `piPath` setting (a script, a
- * shim or a folder), then `pi` on PATH resolved to the package beside it. A `piPath` that does
+ * shim or a folder), then the first `pi` on PATH that resolves to a Pi script. A `piPath` that does
  * not lead to Pi is not passed over for another copy. Returns `{ script, version }`, version null
  * when it cannot be read, or null when Pi is not found.
  */
@@ -158,8 +164,7 @@ export function findPi({ env = process.env, setting = null } = {}) {
   if (setting != null && String(setting).trim()) {
     return resolveTarget(String(setting).trim());
   }
-  const shim = piOnPath(env ?? {});
-  return shim ? resolveTarget(shim) : null;
+  return piOnPath(env ?? {});
 }
 
 function versionParts(version) {
@@ -190,9 +195,32 @@ export function piVersionWarning(version) {
   return `Pi ${String(version).trim()} is outside the tested range ${RANGE_TEXT}; it may not behave as this plugin expects.`;
 }
 
-/** The message for a missing Pi: the install command and the setup command of model `id`. */
-export function piInstallMessage(id) {
-  return `Pi was not found. Install it with \`npm install -g @earendil-works/pi-coding-agent\`, then run \`/agent:${id}-setup\`.`;
+/**
+ * The message for a missing Pi when model `id` would run: the install command, then the model's
+ * own setup command when it has one (`setupCommand`, a built-in model's), else "try again".
+ */
+export function piInstallMessage(id, { setupCommand = null } = {}) {
+  const install = "Install it with `npm install -g @earendil-works/pi-coding-agent`";
+  return setupCommand ? `Pi was not found. ${install}, then run \`${setupCommand}\`.` : `Pi was not found, so model ${id} cannot run. ${install}, then try again.`;
+}
+
+const CREDENTIAL_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;
+const MIN_REDACTED_LENGTH = 8;
+
+/**
+ * `text` with every value of a variable of `env` whose name contains KEY, TOKEN, SECRET or
+ * PASSWORD (in any case) and whose value is at least 8 characters long replaced by `<redacted>`.
+ */
+export function redactEnvValues(text, env = process.env) {
+  let result = String(text ?? "");
+  const values = Object.entries(env ?? {})
+    .filter(([name, value]) => CREDENTIAL_NAME.test(name) && typeof value === "string" && value.length >= MIN_REDACTED_LENGTH)
+    .map(([, value]) => value)
+    .sort((left, right) => right.length - left.length);
+  for (const value of values) {
+    result = result.split(value).join("<redacted>");
+  }
+  return result;
 }
 
 // The provider and model id of a `provider/model` name; provider null when there is no `/`.
@@ -211,9 +239,9 @@ function splitModel(model) {
 export function piModelReady(pi, entry, { env = process.env, agentDir = null, cwd = process.cwd() } = {}) {
   const { provider, id } = splitModel(entry.model);
   const args = [pi.script, ...(agentDir ? ["--agent-dir", agentDir] : []), ...PI_ISOLATION_FLAGS, "--list-models", provider ?? id];
-  const result = runCommand(process.execPath, args, { shell: false, env, cwd, timeout: LIST_MODELS_TIMEOUT_MS });
+  const result = runCommand(process.execPath, args, { shell: false, env, cwd, timeout: PI_LIST_MODELS_TIMEOUT_MS });
   if (result.error || result.status !== 0) {
-    const reason = String(result.error?.message || result.stderr || result.stdout || "").trim().split(/\r?\n/)[0];
+    const reason = redactEnvValues(String(result.error?.message || result.stderr || result.stdout || "").trim().split(/\r?\n/)[0], env);
     return { ok: false, detail: `Pi could not list its models (${reason || `exit ${result.status}`}).` };
   }
   const listed = String(result.stdout)
@@ -298,7 +326,9 @@ function tokens(value) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-const NO_ANSWER_MESSAGE = "Pi ended the turn without an answer.";
+/** The failure of a turn whose records hold no assistant text and no error of their own. */
+export const PI_NO_ANSWER_MESSAGE = "Pi ended the turn without an answer.";
+const NO_ANSWER_MESSAGE = PI_NO_ANSWER_MESSAGE;
 const ERROR_STOP_MESSAGE = "Pi ended the turn with an error.";
 
 // The events of one Pi record. Types: `response` (a command's answer), `user-message` (a user

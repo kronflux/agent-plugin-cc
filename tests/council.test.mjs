@@ -1871,6 +1871,19 @@ test("anonymise scrubs a model seat's label, id and model id", () => {
   assert.deepEqual(claims, ["As [member] on [member] ([member]) I found it", "As [member] on [member] ([member]) I found it"]);
 });
 
+test("anonymise scrubs the bare name of a seat's model override", () => {
+  const seats = [
+    { seat: "s1", family: "deepseek", provider: "deepseek", label: "run-1-s1", model: "openrouter/qwen-9-max" },
+    { seat: "s2", family: "codex", provider: "codex", label: "run-1-s2", model: null }
+  ];
+  const round1 = {
+    s1: round1Answer({ findings: [finding("f1", { claim: "As qwen-9-max (openrouter/qwen-9-max) I found it" })] }),
+    s2: round1Answer({ findings: [finding("f1", { claim: "plain" })] })
+  };
+  const { bundles } = buildBundles(seats, round1, { random: () => 0, runId: "run-1" });
+  assert.deepEqual(bundles.s2.map((item) => item.claim), ["As [member] ([member]) I found it"]);
+});
+
 test("seats named by model", async (t) => {
   // council start: three seats named by model run under their providers' families.
   {

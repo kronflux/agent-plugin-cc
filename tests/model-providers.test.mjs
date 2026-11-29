@@ -16,7 +16,9 @@ import { getConfig, resolveStateDir, setConfig } from "../plugins/agent/scripts/
 import { findWindowsExecutable } from "../plugins/agent/scripts/lib/system-tools.mjs";
 import { buildSeatJob } from "../plugins/agent/scripts/providers/pi/commands/task.mjs";
 import { createPiDriver } from "../plugins/agent/scripts/providers/pi/driver.mjs";
+import { PROVIDER_CHECK_TIMEOUT_MS } from "../plugins/agent/scripts/lib/runs.mjs";
 import {
+  PI_LIST_MODELS_TIMEOUT_MS,
   PI_RANGE,
   PI_READ_TOOLS,
   PI_THINKING_LEVELS,
@@ -29,7 +31,8 @@ import {
   piModelCatalog,
   piModelReady,
   piSessionDir,
-  piVersionWarning
+  piVersionWarning,
+  redactEnvValues
 } from "../plugins/agent/scripts/providers/pi/runtime.mjs";
 
 const LINE_SEPARATOR = String.fromCharCode(0x2028);
@@ -258,6 +261,16 @@ test("findPi resolves the script from a shim folder", (t) => {
   assert.equal(fs.realpathSync(viaTest.script), fs.realpathSync(otherPi.entry));
   assert.equal(viaTest.version, "1.8.0");
 
+  // A `pi` earlier on PATH that leads to no Pi script is passed over for a later one.
+  const standalone = makeTempDir(t);
+  fs.writeFileSync(path.join(standalone, process.platform === "win32" ? "pi.exe" : "pi"), "not a script");
+  const both = [standalone, dir].join(path.delimiter);
+  const passedOver = findPi({ env: { PATH: both, Path: both, PATHEXT: ".COM;.EXE;.BAT;.CMD" }, setting: null });
+  assert.ok(passedOver);
+  assert.equal(fs.realpathSync(passedOver.script), fs.realpathSync(entry));
+  // A setting that leads nowhere is not passed over for PATH.
+  assert.equal(findPi({ env: { PATH: both, Path: both, PATHEXT: ".COM;.EXE;.BAT;.CMD" }, setting: standalone }), null);
+
   const empty = makeTempDir(t);
   assert.equal(findPi({ env: { PATH: empty, Path: empty, PATHEXT: ".CMD" }, setting: null }), null);
   assert.equal(findPi({ env: {}, setting: path.join(empty, "missing.js") }), null);
@@ -300,9 +313,17 @@ test("the version warning, install message, catalog and session folder", async (
   assert.match(piVersionWarning(null), />=1\.7\.0 <2\.0\.0/);
   assert.equal(piVersionWarning("2.1.0").includes("\n"), false);
 
-  const message = piInstallMessage("glm");
+  assert.equal(getProvider("glm").setupCommand, "/agent:glm-setup");
+  const message = piInstallMessage("glm", { setupCommand: getProvider("glm").setupCommand });
   assert.match(message, /npm install -g @earendil-works\/pi-coding-agent/);
-  assert.match(message, /\/agent:glm-setup/);
+  assert.match(message, /then run `\/agent:glm-setup`\.$/);
+  // A model without a setup command of its own is asked to try again.
+  const generic = piInstallMessage("kimi", { setupCommand: null });
+  assert.match(generic, /npm install -g @earendil-works\/pi-coding-agent/);
+  assert.match(generic, /then try again\.$/);
+  assert.doesNotMatch(generic, /-setup/);
+  // A provider check stops its companion after 30 s; Pi's model listing ends before that.
+  assert.ok(PI_LIST_MODELS_TIMEOUT_MS < PROVIDER_CHECK_TIMEOUT_MS, `${PI_LIST_MODELS_TIMEOUT_MS}`);
 
   const catalog = piModelCatalog(DEEPSEEK);
   assert.equal((await catalog.resolveExplicit("deepseek-v4-flash")).model, "deepseek/deepseek-v4-flash");
@@ -347,12 +368,13 @@ function withinMs(promise, ms, what) {
 
 // Starts a Pi driver on the fake, runs `body`, then ends Pi's input and waits for its exit; a Pi
 // still running after 10 s is stopped through the held child handle.
-async function withPiDriver(t, behavior, { request = {}, fields = {}, fakeOptions = {} } = {}, body) {
+async function withPiDriver(t, behavior, { request = {}, fields = {}, fakeOptions = {}, env = {} } = {}, body) {
   const dir = makeTempDir(t);
   const work = makeTempDir(t);
   const { entry } = installFakePi(dir, behavior, fakeOptions);
   const job = piJob(work, request, fields);
   const { ctx, seen } = stubContext(job, entry);
+  Object.assign(ctx.env, env);
   const driver = createPiDriver(DEEPSEEK, { env: ctx.env });
   const spawned = await driver.spawn(ctx);
   try {
@@ -822,4 +844,124 @@ test("buildSeatJob builds a read-only background task with the schema", async (t
   assert.equal(built.fields.request.write, false);
   assert.deepEqual(built.fields.request.outputSchema, schema);
   assert.equal(built.fields.request.model, "deepseek/deepseek-v4-pro");
+});
+
+// ---------------------------------------------------------------------------------------------
+// A Pi that hangs, exits mid-turn, refuses a steer or prints a credential.
+
+const QUICK_REQUESTS = { PI_COMPANION_REQUEST_TIMEOUT_MS: "1000" };
+
+test("a Pi that answers no command fails prepare, or the turn, within the request time limit", async (t) => {
+  await withPiDriver(t, "silent", { env: QUICK_REQUESTS }, async ({ driver, ctx, spawned }) => {
+    await assert.rejects(withinMs(driver.prepare(ctx), 10000, "prepare"), { message: "Pi did not report its session: Pi did not answer get_state within 1 s." });
+    await stopOwnedProcess(spawned.child, { tree: true });
+  });
+  await withPiDriver(t, "silent-prompt", { env: QUICK_REQUESTS }, async ({ driver, ctx, spawned }) => {
+    await withinMs(driver.prepare(ctx), 10000, "prepare");
+    assert.equal(await withinMs(driver.start(ctx, { text: "hello", clientId: "client-1" }), 10000, "start"), "written");
+    const ended = await withinMs(driver.turnEnded, 10000, "the turn's end");
+    assert.deepEqual(ended, { status: "failed", text: "", json: null, error: "Pi did not answer prompt within 1 s. It was stopped.", stopRoot: true });
+    await stopOwnedProcess(spawned.child, { tree: true });
+  });
+});
+
+test("a job whose Pi answers nothing ends failed and its Pi is stopped", { timeout: 180000 }, async (t) => {
+  for (const [behavior, error] of [
+    ["silent", /^The job could not start: Pi did not report its session: Pi did not answer get_state within 1 s\.$/],
+    ["silent-prompt", /^Pi did not answer prompt within 1 s\. It was stopped\.$/]
+  ]) {
+    const ctx = makePiRepo(t, behavior);
+    const result = companion(ctx, ["task", "--json", "hello"], { env: { ...ctx.env, ...QUICK_REQUESTS } });
+    assert.notEqual(result.status, 0, `${behavior}: ${result.stdout}`);
+    const [row] = storeRows(ctx.repo);
+    assert.equal(row.end_state, "failed", `${behavior}: ${JSON.stringify(row)}`);
+    assert.match(row.error, error, behavior);
+    const [piRun] = rpcRuns(ctx.binDir);
+    await waitUntil(() => !isProcessAlive(piRun.pid), { timeoutMs: 15000, describe: `${behavior}: Pi process ${piRun.pid} to be stopped` });
+  }
+});
+
+test("a Pi that exits mid-turn fails the turn, and its stderr line is redacted", async (t) => {
+  const options = { fakeOptions: { echoVariable: "DEEPSEEK_API_KEY" }, env: { DEEPSEEK_API_KEY: SECRET_MARKER } };
+  await withPiDriver(t, "exit-mid-turn", options, async ({ driver, ctx, spawned }) => {
+    await withinMs(driver.prepare(ctx), 10000, "prepare");
+    assert.equal(await driver.start(ctx, { text: "look around", clientId: "client-1" }), "written");
+    const ended = await withinMs(driver.turnEnded, 10000, "the turn's end");
+    assert.deepEqual(ended, { status: "failed", text: "", json: null, error: "Pi exited with code 1 before the turn ended: fake pi crashed with key <redacted>" });
+    assert.equal((await withinMs(spawned.exited, 10000, "Pi's exit")).code, 1);
+  });
+});
+
+test("error text from Pi that the driver throws or stores is redacted", async (t) => {
+  const env = { DEEPSEEK_API_KEY: SECRET_MARKER };
+  await withPiDriver(t, "state-error", { fakeOptions: { echoVariable: "DEEPSEEK_API_KEY" }, env }, async ({ driver, ctx }) => {
+    await assert.rejects(withinMs(driver.prepare(ctx), 10000, "prepare"), { message: "Pi did not report its session: cannot open the session with key <redacted>" });
+  });
+  await withPiDriver(t, "provider-error", { fakeOptions: { errorMessage: `401 Unauthorized: key ${SECRET_MARKER} is invalid` }, env }, async ({ driver, ctx }) => {
+    await withinMs(driver.prepare(ctx), 10000, "prepare");
+    assert.equal(await driver.start(ctx, { text: "hello", clientId: "client-1" }), "written");
+    const ended = await withinMs(driver.turnEnded, 10000, "the turn's end");
+    assert.equal(ended.error, "401 Unauthorized: key <redacted> is invalid");
+  });
+});
+
+test("a refused steer is not confirmed by a later user message", async (t) => {
+  await withPiDriver(t, "open", { fakeOptions: { refuseSteers: 1 } }, async ({ driver, ctx, seen }) => {
+    await withinMs(driver.prepare(ctx), 10000, "prepare");
+    assert.equal(await driver.start(ctx, { text: "start working", clientId: "client-1" }), "written");
+    assert.equal(await withinMs(driver.steer(ctx, { text: "check again", clientId: "client-2" }), 10000, "the refused steer"), "rejected");
+    assert.equal(await withinMs(driver.steer(ctx, { text: "check again", clientId: "client-3" }), 10000, "the steer"), "accepted");
+    const ended = await withinMs(driver.turnEnded, 10000, "the turn's end");
+    assert.equal(ended.text, "steered: check again");
+    assert.deepEqual(seen.receipts, ["client-1", "client-3"]);
+  });
+});
+
+test("redactEnvValues hides the long values of credential variables", async (t) => {
+  const env = { MY_API_KEY: "k-12345678", gh_token: "t-abcdefgh", Db_Password: "hunter2hunter2", OTHER_SECRET: "short", HOME_FOLDER: "C:/Users/someone" };
+  assert.equal(redactEnvValues("k-12345678 t-abcdefgh hunter2hunter2 short C:/Users/someone", env), "<redacted> <redacted> <redacted> short C:/Users/someone");
+  assert.equal(redactEnvValues("plain", {}), "plain");
+
+  const dir = makeTempDir(t);
+  const work = makeTempDir(t);
+  const pi = findPi({ env: { AGENT_PLUGIN_TEST_PI_ENTRY: installFakePi(dir, "list-fails", { echoVariable: "DEEPSEEK_API_KEY" }).entry }, setting: null });
+  const failed = piModelReady(pi, DEEPSEEK, { env: { ...process.env, DEEPSEEK_API_KEY: SECRET_MARKER }, agentDir: null, cwd: work });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.detail, "Pi could not list its models (cannot list models with key <redacted>).");
+});
+
+test("resume, send and the task's resume options refuse a job whose Pi session file is gone", { timeout: 180000 }, async (t) => {
+  const ctx = makePiRepo(t);
+  const first = companion(ctx, ["task", "--json", "first"]);
+  assert.equal(first.status, 0, first.stderr);
+  const row = storeRow(ctx.repo, JSON.parse(first.stdout).jobId);
+  assert.match(row.thread_id, /\.jsonl$/);
+  fs.rmSync(row.thread_id);
+  const rowsBefore = storeRows(ctx.repo).length;
+  const runsBefore = rpcRuns(ctx.binDir).length;
+  const neutral = (args) => run(process.execPath, [NEUTRAL, ...args], { cwd: ctx.repo, env: ctx.env, timeout: 90000 });
+  const attempts = [
+    ["task --resume-last", companion(ctx, ["task", "--json", "--resume-last", "more"])],
+    ["task --resume-thread", companion(ctx, ["task", "--json", "--resume-thread", row.thread_id, "more"])],
+    ["resume", neutral(["resume", row.id, "more"])],
+    ["send", neutral(["send", row.id, "more"])]
+  ];
+  for (const [label, result] of attempts) {
+    assert.equal(result.status, 1, `${label}: ${result.stdout}\n${result.stderr}`);
+    assert.ok(result.stderr.includes(`The Pi session file ${row.thread_id} no longer exists`), `${label}: ${result.stderr}`);
+  }
+  assert.equal(storeRows(ctx.repo).length, rowsBefore);
+  assert.equal(rpcRuns(ctx.binDir).length, runsBefore);
+});
+
+test("setup stores a relative --pi-path and --agent-dir as absolute paths", { timeout: 120000 }, async (t) => {
+  const ctx = makePiRepo(t);
+  const stored = companion(ctx, ["setup", "--json", "--pi-path", path.relative(ctx.repo, ctx.binDir), "--agent-dir", "agent-folder"]);
+  assert.equal(stored.status, 0, stored.stderr);
+  const entry = getConfig(ctx.repo).models.deepseek;
+  assert.equal(path.isAbsolute(entry.piPath), true, entry.piPath);
+  assert.equal(fs.realpathSync(entry.piPath), fs.realpathSync(ctx.binDir));
+  assert.equal(path.isAbsolute(entry.agentDir), true, entry.agentDir);
+  assert.equal(path.basename(entry.agentDir), "agent-folder");
+  assert.equal(fs.realpathSync(path.dirname(entry.agentDir)), fs.realpathSync(ctx.repo));
 });

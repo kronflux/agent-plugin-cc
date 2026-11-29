@@ -1,6 +1,6 @@
 ---
 description: List the registered models, or add or remove a model that runs through Pi, for /agent:delegate --to, /agent:review --to and council seats
-argument-hint: 'list [--json] | add <id> --harness pi --model <provider/model> [--label <text>] [--family <id>] [--key-variable <NAME>] | remove <id>'
+argument-hint: 'list [--json] | add <id> --harness pi --model <provider/model> [--label <text>] [--family <id>] [--key-variable <NAME>] [--json] | remove <id> [--json]'
 disable-model-invocation: true
 allowed-tools: Bash(node:*)
 ---

@@ -3,7 +3,8 @@ import process from "node:process";
 import { outputCommandResult, parseCommandInput } from "../lib/companion-cli.mjs";
 import { getSessionId, readRequesterIdentity } from "../lib/host.mjs";
 import { reconcileStore } from "../lib/job-control.mjs";
-import { getProvider } from "../lib/providers.mjs";
+import { DEFAULT_PROVIDER_ID, listProviders } from "../lib/providers.mjs";
+import { providerLabelOf } from "../lib/render.mjs";
 import {
   UnknownJobError,
   decideNext,
@@ -40,9 +41,10 @@ export function renderStoreCancel(view, { stopRequested = false } = {}) {
   const row = view.row;
   const lines = [];
   if (view.state === "cancelled") {
-    const provider = getProvider(view.provider);
-    if (stopRequested && provider.capabilities?.interrupt === false && row.end_reason === "tree-stop") {
-      lines.push(`${provider.label} cannot be interrupted; it was stopped by process id.`);
+    // A provider no longer registered, such as a removed model, is named by its stored id.
+    const provider = listProviders().find((entry) => entry.id === (view.provider ?? DEFAULT_PROVIDER_ID)) ?? null;
+    if (stopRequested && provider?.capabilities?.interrupt === false && row.end_reason === "tree-stop") {
+      lines.push(`${providerLabelOf(view)} cannot be interrupted; it was stopped by process id.`);
     }
     lines.push(`Job ${view.id} was cancelled.`);
     if (view.providerExitUnobserved) {

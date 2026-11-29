@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 import { buildEnv, installFakeCodex } from "./fake-codex-fixture.mjs";
 import { initGitRepo, makeTempDir, run } from "./helpers.mjs";
-import { resolveStateDir, setUserConfig, userConfigFile } from "../plugins/agent/scripts/lib/state.mjs";
+import { createJob, resolveStateDir, setUserConfig, userConfigFile } from "../plugins/agent/scripts/lib/state.mjs";
+import { openStore } from "../plugins/agent/scripts/lib/store.mjs";
 import { FIXTURE_SCRIPT, jobProcesses, rawAll, trackProcesses } from "./store-fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,6 +54,30 @@ function runStopHook(gate, driver, { message = "I updated the retry logic.", env
 function reviewJobs(gate) {
   return rawAll(gate.stateDir, "SELECT * FROM jobs ORDER BY created_at, id");
 }
+
+test("the stop hook names a queued job of a removed model by its stored id", () => {
+  const repo = makeTempDir();
+  const stateDir = resolveStateDir(repo);
+  const store = openStore(stateDir);
+  let jobId;
+  try {
+    jobId = createJob(store, {
+      provider: "gone-model",
+      kind: "task",
+      title: "Gone Task",
+      prompt: "p",
+      request: { cwd: repo },
+      cwd: repo,
+      requester: { sessionId: "sess-gone", leaderPid: null, leaderStartToken: null }
+    }).jobId;
+  } finally {
+    store.close();
+  }
+  const result = run("node", [STOP_HOOK], { cwd: repo, input: JSON.stringify({ cwd: repo, session_id: "sess-gone", last_assistant_message: "done" }) });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /could not be read/);
+  assert.ok(result.stderr.includes(`gone-model job ${jobId} is still running`), result.stderr);
+});
 
 const allow = { json: { verdict: "allow", reason: "looks fine" } };
 const block = { json: { verdict: "block", reason: "the retry loop never ends" } };

@@ -41,9 +41,19 @@ function seatProvider(seat) {
   return listProviders().find((provider) => provider.id === id) ?? null;
 }
 
+// The part of a model id after its last "/", or null when it has none.
+function bareModelName(model) {
+  if (typeof model !== "string") {
+    return null;
+  }
+  const slash = model.lastIndexOf("/");
+  return slash >= 0 ? model.slice(slash + 1) : null;
+}
+
 // The identity strings of one seat row: seat id, label, family, provider id, provider display
 // name, the names the provider lists under `identities` (a registered model's label, id and
-// model id), model id and model name, plus any extra strings the row lists under `identities`.
+// model id), model id and its part after the last "/", and model name, plus any extra strings
+// the row lists under `identities`.
 function seatIdentities(seat) {
   if (typeof seat === "string") {
     return [seat];
@@ -57,6 +67,7 @@ function seatIdentities(seat) {
     seat.providerLabel ?? provider?.label,
     ...(provider?.identities ?? []),
     seat.model,
+    bareModelName(seat.model),
     seat.modelName,
     ...(seat.identities ?? [])
   ];

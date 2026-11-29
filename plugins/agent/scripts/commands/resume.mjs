@@ -5,7 +5,7 @@ import { outputCommandResult } from "../lib/companion-cli.mjs";
 import { readRequesterIdentity } from "../lib/host.mjs";
 import { decideNext, readJobView, resolveActionableTip, resolveExactJob, UnknownJobError } from "../lib/state.mjs";
 import { launchWorker, readTaskInputFiles } from "../lib/task-launch.mjs";
-import { forcedThreadWarning, parseMessageTokens, readMessage, refuseUnregisteredProvider, splitMessageArguments } from "./send.mjs";
+import { forcedThreadWarning, parseMessageTokens, readMessage, refuseMissingThread, refuseUnregisteredProvider, splitMessageArguments } from "./send.mjs";
 import { commandStateDir, reconcileAndPrune, retrying, withCommandStore } from "./store.mjs";
 
 export const usage = "resume <job-id|label> [--force] [--output-schema <file>] [--json] [--stdin | -] [--] [message]";
@@ -59,6 +59,7 @@ export async function run(argv) {
     const exact = await retrying((opts) => resolveExactJob(store, reference, opts));
     const activeContinuation = exact && exact.id !== tip.id && exact.successorId === tip.id && ["queued", "running", "stopping"].includes(tip.state);
     const observedTipId = activeContinuation ? exact.id : tip.id;
+    refuseMissingThread(tip);
     // The schema passes the shared shape and question checks before any successor exists.
     const outputSchema = readTaskInputFiles(cwd, { outputSchema: options.outputSchema ?? null, allowQuestions: Boolean(tip.row.allow_questions) }).schema;
     const outcome = await retrying((opts) =>

@@ -7,8 +7,7 @@ import { outputCommandResult, parseCommandInput, resolveCommandCwd } from "../li
 import { isGitRepository } from "../lib/git.mjs";
 import { getSessionId } from "../lib/host.mjs";
 import { reconcileStore } from "../lib/job-control.mjs";
-import { getProvider } from "../lib/providers.mjs";
-import { fenceFor, renderFleetTable, renderStoreResult } from "../lib/render.mjs";
+import { fenceFor, providerLabelOf, renderFleetTable, renderStoreResult } from "../lib/render.mjs";
 import { fenceAgentText, sanitizeAgentValue } from "../lib/untrusted.mjs";
 import {
   ManifestError,
@@ -206,7 +205,7 @@ function resultSection(entry) {
   } else if (row && (row.result_text || row.result_json)) {
     const parts = [];
     if (row.result_text) {
-      const label = getProvider(entry.provider).label;
+      const label = providerLabelOf({ provider: entry.provider });
       parts.push(fenceAgentText(label, row.result_text, { label }));
     }
     const json = parseResultJson(row);

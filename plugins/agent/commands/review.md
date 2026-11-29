@@ -17,8 +17,8 @@ Core constraint:
 
 The model:
 - `--to <name>` names the registered model that reviews, for example a model added with `/agent:model add`.
-- If the arguments have no `--to <name>`, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/agent-companion.mjs" model list`, then use `AskUserQuestion` once to ask which of the listed models should review. This question replaces the execution-mode question below, so add `--background` to the arguments.
-- The name must consist of lowercase letters, digits and hyphens. If it does not, stop and tell the user that the name is not valid and that `/agent:model list` shows the registered names.
+- If the arguments have no `--to <name>`, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/agent-companion.mjs" model list`, then use `AskUserQuestion` once to ask which of the listed models should review. When the arguments have neither `--wait` nor `--background`, this question replaces the execution-mode question below, so add `--background` to the arguments. When they have either flag, keep it and add nothing.
+- The name must start with a lowercase letter and then hold only lowercase letters, digits and hyphens, 2 to 24 characters in all. If it does not, stop and tell the user that the name is not valid and that `/agent:model list` shows the registered names.
 - If the companion exits 1 because the model is not registered, return its output as-is and stop.
 
 Targets:

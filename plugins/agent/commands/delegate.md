@@ -15,7 +15,7 @@ The model:
 
 - `--to <name>` names the registered model that runs the task, for example a model added with `/agent:model add kimi --harness pi --model kimi-coding/k2`. A built-in model, which also has a delegate command of its own, can be named here too.
 - If the request has no `--to <name>`, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/agent-companion.mjs" model list`, then use `AskUserQuestion` once to ask which of the listed models should run the task, and add `--to <name>` with the answer.
-- The name must consist of lowercase letters, digits and hyphens. If it does not, stop and tell the user that the name is not valid and that `/agent:model list` shows the registered names.
+- The name must start with a lowercase letter and then hold only lowercase letters, digits and hyphens, 2 to 24 characters in all. If it does not, stop and tell the user that the name is not valid and that `/agent:model list` shows the registered names.
 - Every command below that names `<name>` uses that name.
 
 Execution mode:
@@ -57,7 +57,7 @@ Operating rules:
 - Leave `--effort` unset unless the user explicitly asks for a specific reasoning effort.
 - Leave the model id unset unless the user explicitly asks for one. Pass `--model` only when the user names a Pi model id such as `provider/model`.
 - Leave `--resume` and `--fresh` in the forwarded request. The subagent handles that routing when it builds the `task` command.
-- If the helper reports that Pi is missing or that the model has no key, stop and show its output; it names what to install or which key to set.
+- If the subagent's output says Pi is missing or that the model has no key, show that output and tell the user to install Pi with `npm install -g @earendil-works/pi-coding-agent` and sign in with `!pi auth` (or set the model's key variable), then try again.
 - If the user did not supply a request and did not pass `--from-last-review`, ask what the model should investigate or fix.
 
 Job states and the command each one calls for:

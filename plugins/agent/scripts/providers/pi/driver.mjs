@@ -4,7 +4,7 @@ import process from "node:process";
 
 import { CONTINUE_LINE } from "../../lib/mailbox.mjs";
 import { capUtf8 } from "../../lib/state.mjs";
-import { buildPiArgs, createLineSplitter, createPiEventAdapter, findPi, piInstallMessage, piSessionDir } from "./runtime.mjs";
+import { buildPiArgs, createLineSplitter, createPiEventAdapter, findPi, PI_NO_ANSWER_MESSAGE, piInstallMessage, piSessionDir, redactEnvValues } from "./runtime.mjs";
 
 // The Pi driver of the store worker (see "The provider driver contract" in lib/tracked-jobs.mjs):
 // one Pi process in RPC mode per execution. Commands go to Pi's stdin as JSON lines with an id,
@@ -18,6 +18,7 @@ export const PI_LOST_CONTEXT_LINE = "Last answer recorded before the interruptio
 export const PI_SCHEMA_LINE = "Reply with only a JSON object that matches this JSON schema, with no other text:";
 
 const DEFAULT_TURN_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60 * 1000;
 const NO_STRUCTURED_OUTPUT_MESSAGE = "Pi returned no structured output.";
 const NO_STRUCTURED_REVIEW_MESSAGE = "Pi returned no structured review.";
 const ABORTED_MESSAGE = "Pi aborted the turn before it ended.";
@@ -25,8 +26,17 @@ const NOT_RUNNING_MESSAGE = "Pi is not running.";
 
 // PI_COMPANION_TURN_TIMEOUT_MS bounds one Pi turn, from the process start to Pi settling.
 export function readPiTurnTimeoutMs(env = process.env) {
-  const raw = String(env?.PI_COMPANION_TURN_TIMEOUT_MS ?? "").trim();
-  return /^\d+$/.test(raw) && Number(raw) > 0 ? Math.min(Number(raw), 2 ** 31 - 1) : DEFAULT_TURN_TIMEOUT_MS;
+  return readPositiveMs(env?.PI_COMPANION_TURN_TIMEOUT_MS, DEFAULT_TURN_TIMEOUT_MS);
+}
+
+// PI_COMPANION_REQUEST_TIMEOUT_MS bounds the wait for Pi's response to one command.
+export function readPiRequestTimeoutMs(env = process.env) {
+  return readPositiveMs(env?.PI_COMPANION_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
+function readPositiveMs(value, fallback) {
+  const raw = String(value ?? "").trim();
+  return /^\d+$/.test(raw) && Number(raw) > 0 ? Math.min(Number(raw), 2 ** 31 - 1) : fallback;
 }
 
 function parseRequest(job) {
@@ -130,7 +140,7 @@ function turnResult(outcome, request) {
  * Pi carries no client id on a message, so a receipt is matched by text: the user message whose
  * text is a sent request's text confirms that request, else the oldest unconfirmed one.
  */
-export function createPiDriver(entry, { env = process.env } = {}) {
+export function createPiDriver(entry, { env = process.env, setupCommand = null } = {}) {
   let child = null;
   let pi = null;
   let request = {};
@@ -143,10 +153,14 @@ export function createPiDriver(entry, { env = process.env } = {}) {
   let startedReported = false;
   let context = null;
   let timeoutTimer = null;
+  let requestTimeoutMs = readPiRequestTimeoutMs(env);
+  // The environment Pi runs with; error text from Pi has its credential values redacted with it.
+  let piEnv = env;
   let nextId = 0;
   const responses = new Map();
   const unconfirmed = [];
   const adapter = createPiEventAdapter();
+  const redact = (text) => redactEnvValues(text, piEnv);
 
   const settleTurn = (value) => {
     if (turnSettled) {
@@ -157,15 +171,26 @@ export function createPiDriver(entry, { env = process.env } = {}) {
     resolveTurn?.(value);
   };
 
-  // Writes one command and resolves with Pi's response event, or with a failed response once Pi
-  // has exited.
+  // Writes one command and resolves with Pi's response event, with a failed response once Pi
+  // has exited, or with a failed response marked `timedOut` when Pi has not answered within the
+  // request time limit.
   const send = (type, fields = {}) => {
     if (!child || closed || !child.stdin.writable) {
       return Promise.resolve({ type: "response", success: false, error: NOT_RUNNING_MESSAGE });
     }
     nextId += 1;
     const id = `agent-${nextId}`;
-    const answered = new Promise((resolve) => responses.set(id, resolve));
+    const answered = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        responses.delete(id);
+        resolve({ type: "response", success: false, timedOut: true, error: `Pi did not answer ${type} within ${Math.round(requestTimeoutMs / 1000)} s.` });
+      }, requestTimeoutMs);
+      timer.unref?.();
+      responses.set(id, (event) => {
+        clearTimeout(timer);
+        resolve(event);
+      });
+    });
     child.stdin.write(`${JSON.stringify({ id, type, ...fields })}\n`);
     return answered;
   };
@@ -185,7 +210,8 @@ export function createPiDriver(entry, { env = process.env } = {}) {
       const usage = outcome.usage;
       context?.log?.(`Usage: input ${usage.input}, output ${usage.output}, cache read ${usage.cacheRead}, cache write ${usage.cacheWrite}`);
     }
-    settleTurn(turnResult(outcome, request));
+    const result = turnResult(outcome, request);
+    settleTurn(result.error ? { ...result, error: redact(result.error) } : result);
   };
 
   const onLine = (line) => {
@@ -223,10 +249,12 @@ export function createPiDriver(entry, { env = process.env } = {}) {
       context = ctx;
       const row = ctx.job;
       const callerEnv = ctx.env ?? env;
+      requestTimeoutMs = readPiRequestTimeoutMs(callerEnv);
+      piEnv = callerEnv;
       request = parseRequest(row);
       pi = findPi({ env: callerEnv, setting: request.piPath ?? null });
       if (!pi) {
-        throw new Error(piInstallMessage(entry.id));
+        throw new Error(piInstallMessage(entry.id, { setupCommand }));
       }
       const args = buildPiArgs({
         model: request.model ?? row.model ?? entry.model,
@@ -275,12 +303,15 @@ export function createPiDriver(entry, { env = process.env } = {}) {
           }
           responses.clear();
           if (!turnSettled) {
+            // A turn Pi did not settle has no answer: an assistant message that ended may be an
+            // intermediate one. A failure the records already decided keeps its own message.
             const outcome = adapter.outcome();
-            if (outcome.status === "failed" && !outcome.text && outcome.usage === null) {
-              const reason = stderr.trim().split(/\r?\n/).pop();
-              settleTurn({ status: "failed", text: "", json: null, error: `Pi exited with code ${code ?? signal} before the turn ended${reason ? `: ${reason}` : "."}` });
-            } else {
+            const decided = outcome.status === "aborted" || (outcome.status === "failed" && outcome.error !== PI_NO_ANSWER_MESSAGE);
+            if (decided) {
               finishTurn();
+            } else {
+              const reason = redact(stderr.trim().split(/\r?\n/).pop() ?? "");
+              settleTurn({ status: "failed", text: "", json: null, error: `Pi exited with code ${code ?? signal} before the turn ended${reason ? `: ${reason}` : "."}` });
             }
           }
           resolve({ code, signal, at: Date.now() });
@@ -300,7 +331,7 @@ export function createPiDriver(entry, { env = process.env } = {}) {
       context = ctx;
       const response = await send("get_state");
       if (!response.success) {
-        throw new Error(`Pi did not report its session: ${response.error ?? "no answer"}`);
+        throw new Error(redact(`Pi did not report its session: ${response.error ?? "no answer"}`));
       }
       const threadId = response.data?.sessionFile ?? ctx.job.thread_id ?? null;
       if (threadId) {
@@ -314,6 +345,11 @@ export function createPiDriver(entry, { env = process.env } = {}) {
       unconfirmed.push({ text, clientId });
       promptWritten = true;
       const response = await send("prompt", { message: text });
+      if (response.timedOut) {
+        // The prompt was written and Pi did not answer it: the turn fails and Pi is stopped.
+        settleTurn({ status: "failed", text: "", json: null, error: `${response.error} It was stopped.`, stopRoot: true });
+        return "written";
+      }
       return response.success ? "written" : "rejected";
     },
 
@@ -323,9 +359,15 @@ export function createPiDriver(entry, { env = process.env } = {}) {
       if (piSettled || turnSettled || closed) {
         return "turn-ended";
       }
-      unconfirmed.push({ text, clientId });
+      const sent = { text, clientId };
+      unconfirmed.push(sent);
       const response = await send("steer", { message: text });
       if (!response.success) {
+        // A refused steer is never received, so no later user message may confirm it.
+        const index = unconfirmed.indexOf(sent);
+        if (index !== -1) {
+          unconfirmed.splice(index, 1);
+        }
         return piSettled || closed ? "turn-ended" : "rejected";
       }
       return piSettled ? "turn-ended" : "accepted";

@@ -4,7 +4,7 @@ import { HelpRequested, outputCommandResult } from "../lib/companion-cli.mjs";
 import { readStdinIfPiped } from "../lib/fs.mjs";
 import { readRequesterIdentity } from "../lib/host.mjs";
 import { sendToChain } from "../lib/mailbox.mjs";
-import { DEFAULT_PROVIDER_ID, listProviders } from "../lib/providers.mjs";
+import { DEFAULT_PROVIDER_ID, getProvider, listProviders } from "../lib/providers.mjs";
 import { providerLabelOf } from "../lib/render.mjs";
 import { UnknownJobError, readJobView, resolveActionableTip } from "../lib/state.mjs";
 import { DEFAULT_SEND_TIMEOUT_MS, launchWorker } from "../lib/task-launch.mjs";
@@ -180,6 +180,21 @@ export function refuseUnregisteredProvider(view) {
   }
 }
 
+/**
+ * Throws the provider's message when the thread a finished job `view` would continue on is gone
+ * (such as a deleted session file), so nothing is stored for it. A job that is queued, running or
+ * stopping takes a message without a new thread and is not checked.
+ */
+export function refuseMissingThread(view) {
+  if (["queued", "running", "stopping"].includes(view?.state) || !view?.row?.thread_id) {
+    return;
+  }
+  const message = getProvider(view.provider ?? DEFAULT_PROVIDER_ID).missingThread?.(view.row.thread_id) ?? null;
+  if (message) {
+    throw new Error(message);
+  }
+}
+
 export function forcedThreadWarning(threadId, barrierJobId) {
   return `Thread ${threadId} was last used by job ${barrierJobId}, whose provider exit was not observed; it may still run and overlap this job.`;
 }
@@ -241,6 +256,7 @@ export async function run(argv) {
       throw new UnknownJobError({ ref: reference });
     }
     refuseUnregisteredProvider(tip);
+    refuseMissingThread(tip);
     const outcome = await retrying((opts) => sendToChain(store, { ref: reference, observedTipId: tip.id }, { text, requester, force: options.force }, opts));
     let successor = null;
     if (outcome.outcome === "continued") {

@@ -55,7 +55,7 @@ export function requirePi(provider, workspaceRoot, { env = process.env } = {}) {
   const settings = readPiSettings(provider, workspaceRoot);
   const pi = findPi({ env, setting: settings.piPath });
   if (!pi) {
-    throw new Error(piInstallMessage(provider.id));
+    throw new Error(piInstallMessage(provider.id, { setupCommand: provider.setupCommand }));
   }
   return { pi, settings, versionWarning: piVersionWarning(pi.version) };
 }
@@ -289,6 +289,10 @@ export async function handleTask(argv, provider) {
     const continued = resumeLast ? resumeCandidate(store, provider, requester.sessionId) : resumeThreadId ? newestOnThread(store, provider, resumeThreadId) : null;
     if (resumeLast && !continued) {
       throw new Error(`No previous ${provider.label} session was found for this session.`);
+    }
+    const missingThread = provider.missingThread?.(resumeLast ? continued.row.thread_id : resumeThreadId) ?? null;
+    if (missingThread) {
+      throw new Error(missingThread);
     }
     // A resumed session keeps the model and effort of the job it continues, except for a value
     // the command gives. An effort Pi does not know is refused here.

@@ -9,6 +9,7 @@ import { getCodexAvailability } from "./providers/codex/runtime.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import { delegationOptions, resolveModelSelection } from "./lib/model-selection.mjs";
 import { getProvider } from "./lib/providers.mjs";
+import { providerLabelOf } from "./lib/render.mjs";
 import { createJob, getConfig, listJobViews, resolveStateDir } from "./lib/state.mjs";
 import { checkRuntime, openStore, runtimeGateMessage } from "./lib/store.mjs";
 import { launchWorker } from "./lib/task-launch.mjs";
@@ -223,7 +224,7 @@ function runningJobNote(stateDir, sessionId) {
   }
   const running = views.find((view) => view.state === "queued" || view.state === "running");
   return running
-    ? `${getProvider(running.provider).label} job ${running.id} is still running. Check /agent:status and use /agent:cancel ${running.id} if you want to stop it before ending the session.`
+    ? `${providerLabelOf(running)} job ${running.id} is still running. Check /agent:status and use /agent:cancel ${running.id} if you want to stop it before ending the session.`
     : null;
 }
 

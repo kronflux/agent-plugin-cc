@@ -857,6 +857,48 @@ test("status reconciles an unfinalised record and a pruned chain without restart
   assert.equal(unknown.stderr.trim(), "No fleet run run-1-deadbeef in this workspace.");
 });
 
+test("fleet results labels a member of a removed model with its stored id", (t) => {
+  const repo = makeRepo();
+  const { env } = makeFakes();
+  const stateDir = resolveStateDir(repo);
+  const runId = newRunId();
+  const store = openStore(stateDir);
+  let jobId;
+  try {
+    jobId = createJob(
+      store,
+      {
+        provider: "gone-model",
+        kind: "task",
+        title: "Gone Task",
+        prompt: "p",
+        request: { cwd: repo },
+        cwd: repo,
+        runId,
+        requester: { sessionId: null, leaderPid: null, leaderStartToken: null }
+      },
+      { label: "gone-one" }
+    ).jobId;
+    store.transact((db) => db.prepare("UPDATE jobs SET end_state = 'completed', end_at = ?, result_text = 'the old answer' WHERE id = ?").run(Date.now(), jobId));
+  } finally {
+    store.close();
+  }
+  writeRunRecord(stateDir, {
+    schema: 1,
+    id: runId,
+    kind: "fleet",
+    name: null,
+    createdAt: new Date().toISOString(),
+    sessionId: null,
+    finalizedAt: new Date().toISOString(),
+    members: [{ label: "gone-one", provider: "gone-model", jobId, startError: null }]
+  });
+  const results = fleet(["results", runId], { cwd: repo, env });
+  assert.equal(results.status, 0, `${results.stdout}\n${results.stderr}`);
+  assert.match(results.stdout, new RegExp(`^## gone-one \\(gone-model, ${jobId}, completed\\)$`, "m"));
+  assert.match(results.stdout, /the old answer/);
+});
+
 // Loaded with NODE_OPTIONS=--import, so every detached worker spawn fails with an error event:
 // a member's job commits and its worker launch then fails.
 const WORKER_SPAWN_FAILS_PRELOAD = [

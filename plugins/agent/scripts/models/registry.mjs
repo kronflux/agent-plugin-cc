@@ -71,6 +71,9 @@ export function validateEntry(entry, takenIds = []) {
   if (entry.family !== undefined && entry.family !== null && (typeof entry.family !== "string" || !ID_PATTERN.test(entry.family))) {
     return `family: ${JSON.stringify(entry.family)} must follow the id rule`;
   }
+  if (entry.family === "claude") {
+    return 'family: "claude" names the host\'s own seats; a registered model cannot be a council seat of that family';
+  }
   if (entry.keyVariable !== undefined && entry.keyVariable !== null && (typeof entry.keyVariable !== "string" || !KEY_VARIABLE_PATTERN.test(entry.keyVariable))) {
     return `keyVariable: ${JSON.stringify(entry.keyVariable)} must be an environment variable name`;
   }

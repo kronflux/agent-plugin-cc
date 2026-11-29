@@ -18,7 +18,7 @@ Selection guidance:
 The model:
 
 - The request names the model with `--to <name>`. Use that name as `<name>` in the `task` call and do not include `--to <name>` in the task text.
-- If the request has no `--to <name>`, or the name holds anything other than lowercase letters, digits and hyphens, return exactly `Name the model with --to <name>. Run /agent:model list to see the registered names.` and stop.
+- If the request has no `--to <name>`, or the name does not start with a lowercase letter followed only by lowercase letters, digits and hyphens (2 to 24 characters in all), return exactly `Name the model with --to <name>. Run /agent:model list to see the registered names.` and stop.
 
 Run the request in exactly these steps:
 

@@ -45,8 +45,21 @@ const DEFAULT_MODELS = ["deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-flash"
 // - "no-models": `--list-models` lists nothing.
 // - "bad-json": the reply is prose with no JSON object.
 // - "u2028": the reply holds U+2028 inside its text, written raw in the JSON line.
+// - "silent": answers no command and stays alive after its input ends, as a hung Pi does.
+// - "silent-prompt": answers `get_state`, then answers no other command and stays alive after its
+//   input ends.
+// - "exit-mid-turn": a prompt gets its response, the user message and an assistant message with
+//   text and stopReason `toolUse`; then the fake writes `fake pi crashed` to stderr (followed by
+//   ` with key <value>` of the variable `options.echoVariable` when that is set) and exits with
+//   code 1, without agent_settled.
+// - "list-fails": `--list-models` writes `cannot list models with key <value>` (the value of
+//   `options.echoVariable`) to stdout and stderr and exits with code 1.
+// - "state-error": `get_state` gets a failed response `cannot open the session with key <value>`
+//   (the value of `options.echoVariable`).
+// With `refuseSteers: n` the first n steers are refused with a failed response and not delivered.
 //
-// With `recordIdentities` (the default for "open") each run adds `{ pid, startToken }` to
+// With `recordIdentities` (the default for "open", "silent" and "silent-prompt") each run adds
+// `{ pid, startToken }` to
 // `identities` once readProcessIdentity has read it, so a test can stop it with
 // stopOwnedProcesses.
 export function installFakePi(dir, behavior = "ok", options = {}) {
@@ -55,15 +68,17 @@ export function installFakePi(dir, behavior = "ok", options = {}) {
     reply = "done",
     version = "1.7.0",
     errorMessage = "401 Unauthorized: invalid API key",
-    recordIdentities = behavior === "open",
-    steerEnds = true
+    recordIdentities = ["open", "silent", "silent-prompt"].includes(behavior),
+    steerEnds = true,
+    echoVariable = null,
+    refuseSteers = 0
   } = options;
   const packageDir = path.join(dir, "node_modules", ...PACKAGE_NAME.split("/"));
   const entry = path.join(packageDir, "dist", "bundle", "cli.js");
   const stateFile = path.join(dir, "pi-state.json");
   fs.mkdirSync(path.dirname(entry), { recursive: true });
   fs.writeFileSync(path.join(packageDir, "package.json"), `${JSON.stringify({ name: PACKAGE_NAME, version, bin: { pi: "dist/bundle/cli.js" } }, null, 2)}\n`);
-  const config = { stateFile, behavior, models, reply, version, errorMessage, recordIdentities, steerEnds, processLib: PROCESS_LIB };
+  const config = { stateFile, behavior, models, reply, version, errorMessage, recordIdentities, steerEnds, echoVariable, refuseSteers, processLib: PROCESS_LIB };
   fs.writeFileSync(entry, `#!/usr/bin/env node\n"use strict";\n(${fakePiMain.toString()})(${JSON.stringify(config)});\n`, { mode: 0o755 });
   if (process.platform === "win32") {
     fs.writeFileSync(path.join(dir, "pi.cmd"), `@ECHO off\r\nnode "%~dp0\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js" %*\r\n`);
@@ -156,6 +171,16 @@ function fakePiMain(config) {
     state.pids = [...(state.pids || []), process.pid];
     return state.runs.length - 1;
   });
+
+  const echoed = config.echoVariable ? String(process.env[config.echoVariable] ?? "") : "";
+
+  if (args.includes("--list-models") && BEHAVIOR === "list-fails") {
+    const line = `cannot list models with key ${echoed}\n`;
+    process.stdout.write(line);
+    process.stderr.write(line);
+    process.exitCode = 1;
+    return;
+  }
 
   if (args.includes("--list-models")) {
     const search = String(argValue("--list-models") || "").toLowerCase();
@@ -277,6 +302,11 @@ function fakePiMain(config) {
       emit({ type: "message_update", usage: USAGE, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "working" } });
       return;
     }
+    if (BEHAVIOR === "exit-mid-turn") {
+      assistantMessage("let me look at the files", "toolUse");
+      fs.writeSync(2, `fake pi crashed${config.echoVariable ? ` with key ${echoed}` : ""}\n`);
+      process.exit(1);
+    }
     if (BEHAVIOR === "provider-error") {
       messages.push(assistantMessage("", "error", { errorMessage: config.errorMessage }));
       settle();
@@ -296,10 +326,24 @@ function fakePiMain(config) {
     settle();
   }
 
+  let refusedSteers = 0;
+
   function handle(command) {
     const { id, type } = command;
+    if (BEHAVIOR === "silent" || (BEHAVIOR === "silent-prompt" && type !== "get_state")) {
+      return;
+    }
+    if (type === "steer" && refusedSteers < config.refuseSteers) {
+      refusedSteers += 1;
+      respond("steer", id, undefined, "steer refused by the fake");
+      return;
+    }
     switch (type) {
       case "get_state":
+        if (BEHAVIOR === "state-error") {
+          respond("get_state", id, undefined, `cannot open the session with key ${echoed}`);
+          return;
+        }
         respond("get_state", id, {
           model: { provider, id: modelId },
           thinkingLevel: argValue("--thinking") || "medium",
@@ -386,6 +430,11 @@ function fakePiMain(config) {
     updateState((state) => {
       state.runs[runIndex].stdinClosed = true;
     });
+    if (BEHAVIOR === "silent" || BEHAVIOR === "silent-prompt") {
+      // A hung Pi ignores the end of its input; only a stop of its process ends it.
+      setInterval(() => {}, 1000);
+      return;
+    }
     process.exit(0);
   });
 }

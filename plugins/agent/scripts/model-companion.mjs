@@ -65,7 +65,7 @@ async function handleWorker(argv, provider, harness) {
   if (!options["state-dir"] || !options.job) {
     throw new Error("Usage: worker --state-dir <path> --job <id>");
   }
-  const driver = harness.createDriver(provider.entry, { env: process.env });
+  const driver = harness.createDriver(provider.entry, { env: process.env, setupCommand: provider.setupCommand ?? null });
   const code = await runJobExecution(options["state-dir"], options.job, driver, { env: process.env });
   process.exit(code);
 }

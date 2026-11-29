@@ -72,13 +72,14 @@ function delegationPart(entry) {
   return entry ? { model: entry.model ?? null, effort: entry.effort ?? null } : null;
 }
 
-// A `--pi-path` or `--agent-dir` value: "default" clears it, anything else is kept as given.
-function pathOption(value) {
+// A `--pi-path` or `--agent-dir` value: "default" clears it, anything else is stored as an
+// absolute path resolved against the command's working folder `cwd`.
+function pathOption(value, cwd) {
   if (value === undefined) {
     return undefined;
   }
   const text = String(value).trim();
-  return text === "" || text.toLowerCase() === "default" ? null : text;
+  return text === "" || text.toLowerCase() === "default" ? null : path.resolve(cwd, text);
 }
 
 /**
@@ -140,7 +141,7 @@ export async function handleSetup(argv, provider) {
   const actionsTaken = [];
   const userScope = options.scope === "user";
   const where = userScope ? "in every workspace without its own setting" : `in ${workspaceRoot}`;
-  const paths = { piPath: pathOption(options["pi-path"]), agentDir: pathOption(options["agent-dir"]) };
+  const paths = { piPath: pathOption(options["pi-path"], cwd), agentDir: pathOption(options["agent-dir"], cwd) };
   const givesPaths = paths.piPath !== undefined || paths.agentDir !== undefined;
 
   let planned = null;
@@ -178,7 +179,7 @@ export async function handleSetup(argv, provider) {
 
   const nextSteps = [];
   if (!pi) {
-    nextSteps.push(settings.piPath ? `The Pi path setting ${settings.piPath} does not lead to Pi. ${piInstallMessage(provider.id)}` : piInstallMessage(provider.id));
+    nextSteps.push(settings.piPath ? `The Pi path setting ${settings.piPath} does not lead to Pi. ${piInstallMessage(provider.id, { setupCommand: provider.setupCommand })}` : piInstallMessage(provider.id, { setupCommand: provider.setupCommand }));
   } else if (!readiness.ok) {
     nextSteps.push(readiness.detail);
   }

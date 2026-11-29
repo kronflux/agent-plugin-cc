@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { piModelCatalog } from "./runtime.mjs";
@@ -58,6 +59,8 @@ export function piModelProvider(entry, { builtIn = false } = {}) {
     companionScript: COMPANION_SCRIPT,
     companionArgs: Object.freeze(["--as", id]),
     capabilities: CAPABILITIES,
+    // The model's own setup command; a model the user registered has none.
+    setupCommand: builtIn ? `/agent:${id}-setup` : null,
     reviewCommands: Object.freeze({
       review: reviewCommand,
       adversarialReview: `${reviewCommand} --stance critical`
@@ -89,6 +92,17 @@ export function piModelProvider(entry, { builtIn = false } = {}) {
 
     resumeCommand(sessionPath) {
       return `pi --session ${sessionPath}`;
+    },
+
+    /**
+     * Why the thread `threadId` (a Pi session file) cannot be continued: a message naming the file
+     * when it no longer exists, else null.
+     */
+    missingThread(threadId) {
+      if (!threadId || fs.existsSync(threadId)) {
+        return null;
+      }
+      return `The Pi session file ${threadId} no longer exists, so its session cannot be continued. Start a new task instead.`;
     },
 
     async interruptTurn() {

@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { installFakePi, readFakePiState } from "./fake-pi-fixture.mjs";
 import { initGitRepo, makeTempDir, run, stopOwnedProcesses } from "./helpers.mjs";
 import { rawAll } from "./store-fixtures.mjs";
-import { resolveStateDir } from "../plugins/agent/scripts/lib/state.mjs";
+import { createJob, resolveStateDir } from "../plugins/agent/scripts/lib/state.mjs";
+import { openStore } from "../plugins/agent/scripts/lib/store.mjs";
 import { getProvider, listProviders, resetProviders } from "../plugins/agent/scripts/lib/providers.mjs";
 import { renderStoreJobStatus, renderStoreResult, renderStoreStatus } from "../plugins/agent/scripts/lib/render.mjs";
 import {
@@ -47,6 +48,8 @@ test("built-in and user entries make providers", (t) => {
   assert.deepEqual(getProvider("kimi").identities, ["Kimi", "kimi", "moonshot/kimi-k3", "kimi-k3"]);
   assert.equal(getProvider("kimi").capabilities.history, false);
   assert.equal(getProvider("kimi").resumeCommand("C:\\s\\a.jsonl"), "pi --session C:\\s\\a.jsonl");
+  assert.equal(getProvider("kimi").setupCommand, null);
+  assert.equal(getProvider("deepseek").setupCommand, "/agent:deepseek-setup");
   assert.deepEqual(getProvider("codex").companionArgs, []);
   assert.deepEqual(getProvider("agy").companionArgs, []);
 });
@@ -73,7 +76,8 @@ test("validateEntry names the field", () => {
     [{ ...KIMI, id: "deepseek" }, /^id: "deepseek" is already registered/],
     [{ ...KIMI, id: "a".repeat(25) }, /^id: /],
     [{ ...KIMI, harness: "claude-code" }, /^harness: "claude-code"/],
-    [{ ...KIMI, launcher: ["node", "x.js"] }, /^launcher: /]
+    [{ ...KIMI, launcher: ["node", "x.js"] }, /^launcher: /],
+    [{ ...KIMI, family: "claude" }, /^family: "claude"/]
   ];
   for (const [entry, pattern] of cases) {
     assert.match(validateEntry(entry, taken) ?? "", pattern, JSON.stringify(entry));
@@ -124,6 +128,52 @@ test("a job of a model that is no longer registered renders under its stored id"
   assert.match(renderStoreStatus([view]), /- task-gone: model no longer registered/);
   assert.match(renderStoreResult(view), /^model no longer registered$/m);
   assert.doesNotMatch(renderStoreJobStatus({ ...view, provider: "codex" }), /no longer registered/);
+});
+
+test("a job's recorded version warning shows in its result and status notes", () => {
+  const warning = "Pi 2.1.0 is outside the tested range >=1.7.0 <2.0.0; it may not behave as this plugin expects.";
+  const view = {
+    id: "task-warned",
+    provider: "deepseek",
+    label: null,
+    state: "completed",
+    chainId: "task-warned",
+    chainPosition: 1,
+    isTip: true,
+    successorId: null,
+    pendingMessages: 0,
+    unreadEvents: 0,
+    request: { versionWarning: warning },
+    row: { kind: "task", title: "Warned job", result_text: "done", thread_id: null }
+  };
+  assert.equal(renderStoreResult(view).split("\n").filter((line) => line === warning).length, 1);
+  assert.equal(renderStoreJobStatus(view).split("\n").filter((line) => line === warning).length, 1);
+  for (const request of [{}, { versionWarning: null }, { versionWarning: "  " }]) {
+    assert.doesNotMatch(renderStoreResult({ ...view, request }), /tested range/);
+  }
+});
+
+test("cancel of a queued job of a removed model names it by its stored id", { timeout: 120000 }, (t) => {
+  const repo = makeTempDir(t);
+  const stateDir = resolveStateDir(repo);
+  const store = openStore(stateDir);
+  let jobId;
+  try {
+    jobId = createJob(store, {
+      provider: "gone-model",
+      kind: "task",
+      title: "Gone Task",
+      prompt: "p",
+      request: { cwd: repo },
+      cwd: repo,
+      requester: { sessionId: null, leaderPid: null, leaderStartToken: null }
+    }).jobId;
+  } finally {
+    store.close();
+  }
+  const cancelled = run(process.execPath, [NEUTRAL, "cancel", jobId], { cwd: repo, env: process.env, timeout: 90000 });
+  assert.equal(cancelled.status, 0, `${cancelled.stdout}\n${cancelled.stderr}`);
+  assert.match(cancelled.stdout, new RegExp(`^Job ${jobId} was cancelled\\.$`, "m"));
 });
 
 // ---------------------------------------------------------------------------------------------

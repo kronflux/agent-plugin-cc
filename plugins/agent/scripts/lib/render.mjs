@@ -310,6 +310,13 @@ function unregisteredNote(view) {
   }
 }
 
+// The version warning a job recorded in its request when it started (the provider's tool was
+// outside the tested range or its version unreadable), as one note.
+function versionWarningNote(view) {
+  const warning = view.request?.versionWarning;
+  return typeof warning === "string" && warning.trim() ? [sanitizeAgentText(warning.trim())] : [];
+}
+
 /** One job of `status --json`: exactly the fields of the status contract, times as ISO strings. */
 function statusJsonJob(view) {
   const row = view.row;
@@ -429,7 +436,7 @@ function chainText(view) {
 // The notes a job carries beyond its state: question, error, stop state, unobserved exit.
 function jobNotes(view) {
   const row = view.row;
-  const notes = [...unregisteredNote(view)];
+  const notes = [...unregisteredNote(view), ...versionWarningNote(view)];
   if (row.question) {
     notes.push(`Question: ${sanitizeAgentText(row.question)}`);
   }
@@ -609,7 +616,7 @@ export function renderStoreResult(view, { successor = null, logFile = null, quot
   } else {
     body = [`# ${row.title || "Job Result"}`, "", `Job: ${view.id}`, `State: ${view.state}`, "", sanitizeAgentText(row.error ?? "") || "No output was stored for this job."].join("\n");
   }
-  const notes = [...unregisteredNote(view), ...(quotaNote ? [quotaNote] : []), ...storedModelNote(view), ...resultNotes(view, logFile)];
+  const notes = [...unregisteredNote(view), ...(quotaNote ? [quotaNote] : []), ...storedModelNote(view), ...versionWarningNote(view), ...resultNotes(view, logFile)];
   if (view.state === "waiting" && row.question) {
     notes.push(`${label} is waiting for an answer: ${sanitizeAgentText(row.question)}`, `Reply with /agent:send ${view.id} <answer>.`);
   }
