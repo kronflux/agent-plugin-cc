@@ -34,21 +34,28 @@ export function scrubIdentity(text, identities) {
   return scrubbed;
 }
 
-function providerLabel(family) {
-  return listProviders().find((provider) => provider.id === family)?.label ?? null;
+// The descriptor of the provider that runs a seat: its `provider`, or for a row without one the
+// provider named like its family; null for a Claude seat or a provider no longer registered.
+function seatProvider(seat) {
+  const id = seat.provider ?? seat.family;
+  return listProviders().find((provider) => provider.id === id) ?? null;
 }
 
-// The identity strings of one seat row: seat id, label, family, provider display name, model
-// id and model name, plus any extra strings the row lists under `identities`.
+// The identity strings of one seat row: seat id, label, family, provider id, provider display
+// name, the names the provider lists under `identities` (a registered model's label, id and
+// model id), model id and model name, plus any extra strings the row lists under `identities`.
 function seatIdentities(seat) {
   if (typeof seat === "string") {
     return [seat];
   }
+  const provider = seatProvider(seat);
   return [
     seat.seat,
     seat.label,
     seat.family,
-    seat.providerLabel ?? providerLabel(seat.family),
+    seat.provider,
+    seat.providerLabel ?? provider?.label,
+    ...(provider?.identities ?? []),
     seat.model,
     seat.modelName,
     ...(seat.identities ?? [])
@@ -64,8 +71,8 @@ function shuffle(items, random) {
   return copy;
 }
 
-// seats: seat rows in seat order ({ seat, family, label?, model?, modelName?, providerLabel?,
-// identities? }) or seat ids; round1 maps each seat valid in round 1 to its answer.
+// seats: seat rows in seat order ({ seat, family, provider?, label?, model?, modelName?,
+// providerLabel?, identities? }) or seat ids; round1 maps each seat valid in round 1 to its answer.
 // random(max) returns an integer in [0, max).
 export function buildBundles(seats, round1, { random = crypto.randomInt, runId = null } = {}) {
   const valid = seats.filter((seat) => round1[seatId(seat)]);

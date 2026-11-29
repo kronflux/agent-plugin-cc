@@ -9,7 +9,7 @@ import { sanitizeAgentValue } from "../lib/untrusted.mjs";
 import { readRequesterIdentity } from "../lib/host.mjs";
 import { reconcileStore } from "../lib/job-control.mjs";
 import { markDelivered, readMessageOutcome, sendToChain, withdrawMessage } from "../lib/mailbox.mjs";
-import { providerForJob } from "../lib/providers.mjs";
+import { listProviders, providerForJob } from "../lib/providers.mjs";
 import {
   createJob,
   decideNext,
@@ -39,8 +39,8 @@ import { canonicalAnswers, mergeCouncil, mergeQuestion, serializeMerge, sortedTa
 import {
   CUTOFF_NOTICE,
   FAMILIES,
-  familyProvider,
   planSeats,
+  seatNames,
   renderRepairPrompt,
   renderRetryPrompt,
   renderRound1Prompt,
@@ -216,6 +216,7 @@ async function dispatchCreate(store, stateDir, runDir, attempt, ctx) {
   let built;
   try {
     built = await (ctx.buildJob ?? buildSeatJob)({
+      provider: seat.provider,
       family: seat.family,
       model: seat.model,
       prompt,
@@ -645,7 +646,7 @@ function completedVerdict(runDir, snapshot, attempt, row, eventAt) {
 }
 
 // Starts the usage read of a failed job once per command; the result is used by a later pass.
-function startUsageRead(job, family, run, deps) {
+function startUsageRead(job, provider, run, deps) {
   const now = deps.now ?? (() => performance.now());
   const remaining = deps.deadline - now();
   const capMs = Math.min(USAGE_READ_MS, remaining);
@@ -654,7 +655,7 @@ function startUsageRead(job, family, run, deps) {
   }
   const entry = { done: false, result: null, promise: null };
   const read = Promise.resolve()
-    .then(() => (deps.readUsage ?? readSeatUsage)(family, { cwd: run.cwd, timeoutMs: capMs }))
+    .then(() => (deps.readUsage ?? readSeatUsage)(provider, { cwd: run.cwd, timeoutMs: capMs }))
     .catch(() => null);
   // The cap of the real clock is cleared once the read settles, so it never holds the process.
   let timer = null;
@@ -731,7 +732,7 @@ export async function observeJobs(store, runDir, snapshot, deps) {
         break;
       default: {
         const seat = seatOf(snapshot, attempt.seat);
-        const entry = deps.usage.get(attempt.job_id) ?? startUsageRead(attempt.job_id, seat.family, snapshot.run, deps);
+        const entry = deps.usage.get(attempt.job_id) ?? startUsageRead(attempt.job_id, seat.provider, snapshot.run, deps);
         if (!entry || !entry.done) {
           continue;
         }
@@ -836,7 +837,7 @@ export async function observeFollowups(store, runDir, snapshot, deps) {
         break;
       default: {
         const seat = seatOf(snapshot, turn.seat);
-        const entry = deps.usage.get(jobId) ?? startUsageRead(jobId, seat.family, snapshot.run, deps);
+        const entry = deps.usage.get(jobId) ?? startUsageRead(jobId, seat.provider, snapshot.run, deps);
         if (!entry || !entry.done) {
           continue;
         }
@@ -1390,7 +1391,7 @@ function round1Actors(runDir, snapshot, jobModels = () => []) {
     const seat = seatRows.get(entry.seat);
     rows.push(
       entry.kind === "original"
-        ? { seat: entry.seat, family: seat.family, label: seat.label, model: seat.model, identities: jobModels(entry.seat) }
+        ? { seat: entry.seat, family: seat.family, provider: seat.provider, label: seat.label, model: seat.model, identities: jobModels(entry.seat) }
         : { seat: entry.actor, family: "claude", label: null, model: null, identities: [entry.seat] }
     );
   }
@@ -1492,7 +1493,7 @@ async function reduceIfNeeded(store, { runId, round, layer, deadline, extensions
 // The council subcommands.
 
 export const usage =
-  "council start --brief <file> [--kind review|decision|question|open] [--seat <family>:<lens>]... [--model <family>=<value>]... [--timeout-ms <ms>] [--json]" +
+  "council start --brief <file> [--kind review|decision|question|open] [--seat <name>:<lens>]... [--model <name>=<value>]... [--timeout-ms <ms>] [--json]" +
   " | collect <run-id> --round 1|2 [--disallow-substitute] [--budget-ms <ms>] [--json]" +
   " | submit <run-id> <seat> --intent <intent-id> [--round 1|2] --file <answer.json> [--json]" +
   " | crossexam <run-id> [--json] | merge <run-id> [--json]" +
@@ -1635,18 +1636,32 @@ export function renderBriefText(brief) {
   return `${lines.join("\n")}\n`;
 }
 
+// The `--model <name>=<value>` values by seat name.
 function parseModels(values) {
   const models = {};
+  const names = seatNames();
   for (const value of values) {
     const at = value.indexOf("=");
-    const family = at === -1 ? "" : value.slice(0, at).trim();
+    const name = at === -1 ? "" : value.slice(0, at).trim();
     const model = at === -1 ? "" : value.slice(at + 1).trim();
-    if (!FAMILY_ORDER.includes(family) || !model) {
-      throw new CouncilRefusal("invalid-arguments", `--model "${value}" must be <family>=<value> with a family of ${FAMILY_ORDER.join(", ")}.`);
+    if (!names.includes(name) || !model) {
+      throw new CouncilRefusal("invalid-arguments", `--model "${value}" must be <name>=<value> with a seat name of ${names.join(", ")}.`);
     }
-    models[family] = model;
+    models[name] = model;
   }
   return models;
+}
+
+/**
+ * A seat as the start text and the report name it: its family, followed for a provider seat by
+ * the provider's label (or its id when the provider is no longer registered).
+ */
+function seatTitle(seat) {
+  if (!seat.provider) {
+    return seat.family;
+  }
+  const label = listProviders().find((provider) => provider.id === seat.provider)?.label ?? seat.provider;
+  return `${seat.family} (${label})`;
 }
 
 function commandStore(stateDir, deadline) {
@@ -1833,10 +1848,10 @@ async function startCouncil(options, repeated, ctx) {
   }
   const models = parseModels(repeated.model);
   const timeoutMs = positiveInteger(options["timeout-ms"], "timeout-ms") ?? DEFAULT_TIMEOUT_MS;
-  const providers = [...new Set(planned.map((seat) => familyProvider(seat.family)).filter(Boolean))];
+  const providers = [...new Set(planned.map((seat) => seat.provider).filter(Boolean))];
   const checks = await (ctx.checkProviders ?? checkProviders)(providers, { cwd, env: process.env });
   const failed = new Map(checks.filter((check) => !check.ok).map((check) => [check.id, check.reason]));
-  const runnable = planned.filter((seat) => !failed.has(familyProvider(seat.family)));
+  const runnable = planned.filter((seat) => !failed.has(seat.provider));
   if (runnable.length < 2 || familyCount(runnable.map((seat) => seat.family)) < 2) {
     const reasons = [...failed.entries()].map(([id, reason]) => `${id}: ${reason}`);
     throw new CouncilRefusal("no-quorum-possible", `No quorum possible: ${reasons.length > 0 ? reasons.join("; ") : "the seats that can run are from one family"}.`);
@@ -1848,14 +1863,14 @@ async function startCouncil(options, repeated, ctx) {
   const briefSha256 = installObject(runDir, briefText, "md");
   const schemaText = fs.readFileSync(roundSchemaPath(1, brief.kind), "utf8");
   const seats = planned.map((seat) => {
-    const provider = familyProvider(seat.family);
+    const { provider } = seat;
     const missingCli = failed.has(provider);
     const prompt = renderRound1Prompt({ brief: briefText, lens: seat.lens, kind: brief.kind, schemaText });
     return {
       seat: seat.seat,
       family: seat.family,
       provider,
-      model: models[seat.family] ?? null,
+      model: models[provider ?? seat.family] ?? null,
       lens: seat.lens,
       label: provider ? `${runId}-${seat.seat}` : null,
       attemptId: missingCli ? undefined : randomBytes(16).toString("hex"),
@@ -1893,7 +1908,7 @@ async function startCouncil(options, repeated, ctx) {
     const passed = await advance(runDir, { runId, round: 1, layer: ctx.layer, extensions: ctx.extensions, deadline, stateDir, once: true, openStore: () => store, ...ctx.advance });
     writeDiagnostics(ctx.io, passed.diagnostics, passed.notes);
     const cap = 2 * seats.length + 6;
-    const seatText = seats.map((seat) => `${seat.seat} ${seat.family}/${seat.lens}`).join(", ");
+    const seatText = seats.map((seat) => `${seat.seat} ${seatTitle(seat)}/${seat.lens}`).join(", ");
     const text =
       `Council ${runId}: ${seats.length} seats (${seatText}), 2 rounds, member-turn cap ${cap}, time limit ${minutesText(timeoutMs)} minutes per job.\n` +
       `Next: run council status ${runId}.\n`;
@@ -3297,7 +3312,7 @@ function seatTable(snapshot) {
       }
     }
     lines.push(
-      `| ${seat.seat} | ${seat.family} | ${seat.model ?? "-"} | ${cellText(seat.lens)} | ${state(1)?.state ?? "-"} | ${state(2)?.state ?? "-"} | ${cellText(notes.join("; "))} |`
+      `| ${seat.seat} | ${seatTitle(seat)} | ${seat.model ?? "-"} | ${cellText(seat.lens)} | ${state(1)?.state ?? "-"} | ${state(2)?.state ?? "-"} | ${cellText(notes.join("; "))} |`
     );
   }
   return lines;

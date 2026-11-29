@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 
 import { wallNow, withRetry } from "../store.mjs";
+import { seatOf } from "./prompts.mjs";
 import { reduceRound } from "./reduce.mjs";
 import { followupLimits, followupWrites, turnActor } from "./reduce-ext.mjs";
 
@@ -197,9 +198,10 @@ function seatProblem(seat, index) {
   if (typeof seat.lens !== "string" || seat.lens === "" || (seat.model !== undefined && seat.model !== null && typeof seat.model !== "string")) {
     return "invalid-seat";
   }
+  // A provider seat runs on a registered provider of the seat's own family.
   const host = seat.family === "claude";
   const provider = seat.provider ?? null;
-  if (host ? provider !== null : provider !== seat.family) {
+  if (host ? provider !== null : provider === null || seatOf(provider)?.family !== seat.family) {
     return "family-provider";
   }
   if (host) {

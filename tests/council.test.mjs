@@ -10,8 +10,9 @@ import { buildBundles, resolveRef, scrubIdentity } from "../plugins/agent/script
 import {
   DEFAULT_LENSES,
   FAMILIES,
-  familyProvider,
   planSeats,
+  seatNames,
+  seatOf,
   renderRepairPrompt,
   renderRetryPrompt,
   renderRound1Prompt,
@@ -23,6 +24,8 @@ import { CouncilFenceError, createCouncilRun, readCouncil, recordMerge, recordRe
 import { createJob, resolveStateDir } from "../plugins/agent/scripts/lib/state.mjs";
 import { openStore } from "../plugins/agent/scripts/lib/store.mjs";
 import { buildSeatJob } from "../plugins/agent/scripts/lib/council/jobs.mjs";
+import { listProviders, resetProviders } from "../plugins/agent/scripts/lib/providers.mjs";
+import { modelsFile } from "../plugins/agent/scripts/models/registry.mjs";
 import {
   advance,
   confidenceLine,
@@ -325,20 +328,22 @@ const SECOND_CLAUDE = "A fourth or fifth seat goes to Codex or Antigravity befor
 
 test("default seats, lens rules and prompt texts", () => {
   assert.deepEqual(FAMILIES, ["claude", "codex", "agy"]);
-  assert.equal(familyProvider("claude"), null);
-  assert.equal(familyProvider("codex"), "codex");
-  assert.equal(familyProvider("agy"), "agy");
-  assert.equal(familyProvider("other"), null);
+  assert.deepEqual(seatNames(), ["claude", ...listProviders().map((provider) => provider.id)]);
+  assert.deepEqual(seatOf("claude"), { family: "claude", provider: null });
+  assert.deepEqual(seatOf("codex"), { family: "codex", provider: "codex" });
+  assert.deepEqual(seatOf("agy"), { family: "agy", provider: "agy" });
+  assert.deepEqual(seatOf("deepseek"), { family: "deepseek", provider: "deepseek" });
+  assert.equal(seatOf("other"), null);
 
   assert.deepEqual(planSeats({ kind: "review" }), [
-    { seat: "s1", family: "claude", lens: "correctness" },
-    { seat: "s2", family: "codex", lens: "security" },
-    { seat: "s3", family: "agy", lens: "maintainability" }
+    { seat: "s1", family: "claude", provider: null, lens: "correctness" },
+    { seat: "s2", family: "codex", provider: "codex", lens: "security" },
+    { seat: "s3", family: "agy", provider: "agy", lens: "maintainability" }
   ]);
   assert.deepEqual(planSeats({ kind: "decision", seatSpecs: [] }), [
-    { seat: "s1", family: "claude", lens: DEFAULT_LENSES.decision[0] },
-    { seat: "s2", family: "codex", lens: DEFAULT_LENSES.decision[1] },
-    { seat: "s3", family: "agy", lens: DEFAULT_LENSES.decision[2] }
+    { seat: "s1", family: "claude", provider: null, lens: DEFAULT_LENSES.decision[0] },
+    { seat: "s2", family: "codex", provider: "codex", lens: DEFAULT_LENSES.decision[1] },
+    { seat: "s3", family: "agy", provider: "agy", lens: DEFAULT_LENSES.decision[2] }
   ]);
   assert.deepEqual(DEFAULT_LENSES.decision, ["what could fail", "first principles", "cost of carrying it out"]);
 
@@ -353,18 +358,26 @@ test("default seats, lens rules and prompt texts", () => {
     message: SECOND_CLAUDE
   });
   assert.throws(() => planSeats({ kind: "review", seatSpecs: ["mystery:a"] }), {
-    message: 'Unknown seat family "mystery". Families: claude, codex, agy.'
+    message: `Unknown seat name "mystery". Seat names: ${seatNames().join(", ")}.`
   });
   assert.throws(() => planSeats({ kind: "review", seatSpecs: ["codex"] }), {
-    message: 'Seat "codex" must be <family>:<lens>.'
+    message: 'Seat "codex" must be <name>:<lens>.'
   });
   assert.deepEqual(planSeats({ kind: "review", seatSpecs: ["claude:a", "codex:b", "agy:c", "codex:d", "agy:e"] }), [
-    { seat: "s1", family: "claude", lens: "a" },
-    { seat: "s2", family: "codex", lens: "b" },
-    { seat: "s3", family: "agy", lens: "c" },
-    { seat: "s4", family: "codex", lens: "d" },
-    { seat: "s5", family: "agy", lens: "e" }
+    { seat: "s1", family: "claude", provider: null, lens: "a" },
+    { seat: "s2", family: "codex", provider: "codex", lens: "b" },
+    { seat: "s3", family: "agy", provider: "agy", lens: "c" },
+    { seat: "s4", family: "codex", provider: "codex", lens: "d" },
+    { seat: "s5", family: "agy", provider: "agy", lens: "e" }
   ]);
+  assert.deepEqual(planSeats({ kind: "question", seatSpecs: ["deepseek:evidence", "glm:first principles", "agy:counterexamples"] }), [
+    { seat: "s1", family: "deepseek", provider: "deepseek", lens: "evidence" },
+    { seat: "s2", family: "glm", provider: "glm", lens: "first principles" },
+    { seat: "s3", family: "agy", provider: "agy", lens: "counterexamples" }
+  ]);
+  assert.throws(() => planSeats({ kind: "review", seatSpecs: ["deepseek:x", "deepseek:x"] }), {
+    message: "Seat deepseek:x is given twice."
+  });
 
   const brief = "Question: is the cache safe?\nTargets: src/cache.mjs\nClaims:\n- observed: the cache has no lock";
   const round1Schema = fs.readFileSync(path.join(SCHEMA_DIR, "council-round1.schema.json"), "utf8");
@@ -562,7 +575,7 @@ test("the council's job fields equal the task command's", async (t) => {
     );
     assert.equal(launched.status, 0, launched.stderr);
     const taskRow = store.read((db) => db.prepare("SELECT * FROM jobs WHERE id = ?").get(JSON.parse(launched.stdout).jobId));
-    const built = await buildSeatJob({ family, prompt, schemaPath: roundSchemaPath(1), label: `seat-${family}`, runId, cwd, requester: { sessionId: null, leaderPid: null, leaderStartToken: null } });
+    const built = await buildSeatJob({ provider: family, prompt, schemaPath: roundSchemaPath(1), label: `seat-${family}`, runId, cwd, requester: { sessionId: null, leaderPid: null, leaderStartToken: null } });
     const { jobId } = createJob(store, built.fields, { label: built.label });
     const seatRow = store.read((db) => db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId));
     assert.deepEqual(comparable(seatRow), comparable(taskRow), family);
@@ -847,7 +860,7 @@ async function council(argv, { cwd, layer = 0, advance: advanceOverrides = {}, .
       reconcile: async () => {},
       launch: async () => null,
       readUsage: async () => null,
-      buildJob: async ({ family, label }) => ({ fields: seatJobFields(family === "codex" ? "codex" : "agy"), label }),
+      buildJob: async ({ provider, label }) => ({ fields: seatJobFields(provider), label }),
       ...advanceOverrides
     },
     ...services
@@ -1209,12 +1222,12 @@ function selfNamingAnswers() {
  * from `answers` is installed and accepted, provider jobs completed with a thread (unless
  * `thread` is false) and released. Resolves to the fixture with `seats` and the provider `jobs`.
  */
-async function quorateRound1(t, clock, { answers = selfNamingAnswers(), thread = true, jobColumns = {} } = {}) {
+async function quorateRound1(t, clock, { answers = selfNamingAnswers(), thread = true, jobColumns = {}, families } = {}) {
   const fixture = commandFixture(t);
   const { store, cwd } = fixture;
   const runDir = fixture.runDir("run-1");
   clock.set(0);
-  const seats = seatDefinitions(runDir, { runId: "run-1" }).map((seat) => ({ ...seat, model: MODELS[seat.seat] }));
+  const seats = seatDefinitions(runDir, { runId: "run-1", families }).map((seat) => ({ ...seat, model: MODELS[seat.seat] }));
   const briefSha256 = installObject(runDir, "# Council brief\n\nQuestion:\nIs the cache correct?\n", "md");
   const created = await createCouncilRun(store, {
     runId: "run-1",
@@ -1397,8 +1410,8 @@ function round2Answers(runDir, snapshot, respond = () => null) {
  * Round 2 answer from round2Answers (`respond`) delivered (s1 by submit, the provider seats by
  * their successor jobs) and collected.
  */
-async function closedRound2(t, clock, { respond, answers1 } = {}) {
-  const fixture = await quorateRound1(t, clock, answers1 ? { answers: answers1 } : {});
+async function closedRound2(t, clock, { respond, answers1, families } = {}) {
+  const fixture = await quorateRound1(t, clock, { ...(answers1 ? { answers: answers1 } : {}), families });
   const { cwd, store, runDir } = fixture;
   const crossed = await council(["crossexam", "run-1", "--json"], { cwd, ...CROSSEXAM_SERVICES });
   assert.equal(crossed.code, 0, crossed.stderr);
@@ -1822,4 +1835,126 @@ test("the seat hook saves a council member's reply as written and submits it for
   const again = hook({ agent_type: "agent:council-member", last_assistant_message: reply, agent_transcript_path: transcript, cwd });
   assert.equal(again.status, 0);
   assert.match(fs.readFileSync(path.join(runDir, "replies", "hook.log"), "utf8"), /no open delivery has this prompt, nothing was submitted/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Seats named by registered model.
+
+// Every provider passes the CLI check, so a seat named by model runs on its fake job.
+const ALL_READY = { checkProviders: async (ids) => ids.map((id) => ({ id, ok: true })) };
+
+// Writes the user model entries of the test's data folder; removed when the test ends.
+function writeUserModels(t, models) {
+  const file = modelsFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, models }), "utf8");
+  resetProviders();
+  t.after(() => {
+    fs.rmSync(file, { force: true });
+    resetProviders();
+  });
+}
+
+test("anonymise scrubs a model seat's label, id and model id", () => {
+  const seats = [
+    { seat: "s1", family: "deepseek", provider: "deepseek", label: "run-1-s1", model: null },
+    { seat: "s2", family: "glm", provider: "glm", label: "run-1-s2", model: null },
+    { seat: "s3", family: "codex", provider: "codex", label: "run-1-s3", model: null }
+  ];
+  const round1 = {
+    s1: round1Answer({ findings: [finding("f1", { claim: "As DeepSeek on deepseek/deepseek-v4-pro (deepseek-v4-pro) I found it" })] }),
+    s2: round1Answer({ findings: [finding("f1", { claim: "As GLM on zai/glm-5.3 (glm-5.3) I found it" })] }),
+    s3: round1Answer({ findings: [finding("f1", { claim: "plain" })] })
+  };
+  const { bundles } = buildBundles(seats, round1, { random: () => 0, runId: "run-1" });
+  const claims = bundles.s3.map((item) => item.claim).sort();
+  assert.deepEqual(claims, ["As [member] on [member] ([member]) I found it", "As [member] on [member] ([member]) I found it"]);
+});
+
+test("seats named by model", async (t) => {
+  // council start: three seats named by model run under their providers' families.
+  {
+    const cwd = makeTempDir(t);
+    const started = await council(
+      ["start", "--brief", writeBrief(cwd), "--seat", "deepseek:evidence", "--seat", "glm:first principles", "--seat", "agy:counterexamples"],
+      { cwd, ...ALL_READY }
+    );
+    assert.equal(started.code, 0, started.stderr);
+    assert.match(started.stdout, /s1 deepseek \(DeepSeek\)\/evidence, s2 glm \(GLM\)\/first principles, s3 agy \(Antigravity\)\/counterexamples/);
+    const seats = storeRows(cwd, "SELECT seat, family, provider FROM council_seats ORDER BY seat");
+    assert.deepEqual(seats.map((row) => [row.seat, row.family, row.provider]), [
+      ["s1", "deepseek", "deepseek"],
+      ["s2", "glm", "glm"],
+      ["s3", "agy", "agy"]
+    ]);
+    assert.deepEqual(storeRows(cwd, "SELECT provider FROM jobs ORDER BY label").map((row) => row.provider), ["deepseek", "glm", "agy"]);
+  }
+  // With no --seat the seats are the three default families.
+  {
+    const cwd = makeTempDir(t);
+    const started = await council(["start", "--brief", writeBrief(cwd), "--json"], { cwd, ...ALL_READY });
+    assert.equal(started.code, 0, started.stderr);
+    const seats = storeRows(cwd, "SELECT family, provider FROM council_seats ORDER BY seat");
+    assert.deepEqual(seats.map((row) => [row.family, row.provider]), [["claude", null], ["codex", "codex"], ["agy", "agy"]]);
+  }
+  // A run of model seats reaches a report that names each seat's provider, and no bundle another
+  // seat reads names a model seat.
+  const clock = useTestClock(t, 0);
+  const answers1 = {
+    s1: round1Answer({ findings: [finding("f1", { claim: "As DeepSeek on deepseek/deepseek-v4-pro (deepseek-v4-pro) I found it", evidence: "deepseek saw src/a.mjs" })] }),
+    s2: round1Answer({ findings: [finding("f1", { claim: "As GLM on zai/glm-5.3 (glm-5.3) I found it", evidence: "glm saw src/a.mjs", line: 7 })] }),
+    s3: round1Answer({ findings: [finding("f1", { claim: "As Antigravity I found it", line: 9 })] })
+  };
+  const { cwd, store, runDir } = await closedRound2(t, clock, { answers1, families: ["deepseek", "glm", "agy"] });
+  const words = { s1: ["DeepSeek", "deepseek", "deepseek-v4-pro", "v4-pro"], s2: ["GLM", "glm-5.3", "5.3"], s3: ["Antigravity", "agy"] };
+  const snapshot = readCouncil(store, "run-1");
+  const round2 = snapshot.attempts.filter((row) => row.round === 2);
+  assert.equal(round2.length, 3);
+  for (const attempt of round2) {
+    const prompt = fs.readFileSync(path.join(runDir("run-1"), "objects", `${attempt.prompt_sha256}.md`), "utf8");
+    const bundleText = prompt.slice(prompt.indexOf("The other members' findings"));
+    for (const [seat, list] of Object.entries(words)) {
+      if (seat === attempt.seat) {
+        continue;
+      }
+      for (const word of list) {
+        assert.doesNotMatch(bundleText, new RegExp(`(?<![A-Za-z0-9_])${word.replace(".", "\\.")}(?![A-Za-z0-9_])`, "i"), `${attempt.seat} bundle names ${word}`);
+      }
+    }
+  }
+  assert.equal((await council(["merge", "run-1"], { cwd })).code, 0);
+  const merge = JSON.parse(fs.readFileSync(path.join(runDir("run-1"), "merge.json"), "utf8"));
+  for (const cluster of merge.clusters.filter((entry) => entry.severity === "P1" || entry.label === "consensus" || entry.label === "cross-validated")) {
+    assert.equal((await council(["verdict", "run-1", cluster.id, "not-checked"], { cwd })).code, 0);
+  }
+  const report = await council(["report", "run-1"], { cwd });
+  assert.equal(report.code, 0, report.stderr);
+  assert.match(report.stdout, /\| s1 \| deepseek \(DeepSeek\) \|/);
+  assert.match(report.stdout, /\| s2 \| glm \(GLM\) \|/);
+  assert.match(report.stdout, /\| s3 \| agy \(Antigravity\) \|/);
+});
+
+test("two entries of one family make no quorum", async (t) => {
+  writeUserModels(t, [{ id: "kimi", label: "Kimi", family: "deepseek", harness: "pi", model: "moonshot/kimi-k3", launcher: null, configDir: null }]);
+  assert.deepEqual(seatOf("kimi"), { family: "deepseek", provider: "kimi" });
+  const cwd = makeTempDir(t);
+  const refused = await council(["start", "--brief", writeBrief(cwd), "--seat", "deepseek:evidence", "--seat", "kimi:first principles", "--json"], { cwd, ...ALL_READY });
+  assert.equal(refused.code, 1);
+  assert.equal(refused.json.error, "no-quorum-possible", refused.stdout + refused.stderr);
+  assert.deepEqual(storeRows(cwd, "SELECT * FROM council_runs"), []);
+  // The same entry beside another family is a seat of its family run by its own provider.
+  const other = makeTempDir(t);
+  const started = await council(["start", "--brief", writeBrief(other), "--seat", "kimi:evidence", "--seat", "agy:first principles"], { cwd: other, ...ALL_READY });
+  assert.equal(started.code, 0, started.stdout + started.stderr);
+  assert.match(started.stdout, /s1 deepseek \(Kimi\)\/evidence/);
+  assert.deepEqual(storeRows(other, "SELECT family, provider FROM council_seats ORDER BY seat").map((row) => [row.family, row.provider]), [["deepseek", "kimi"], ["agy", "agy"]]);
+});
+
+test("an unknown seat name is refused with the names", async (t) => {
+  const cwd = makeTempDir(t);
+  const refused = await council(["start", "--brief", writeBrief(cwd), "--seat", "mystery:evidence", "--seat", "codex:first principles", "--json"], { cwd, ...ALL_READY });
+  assert.equal(refused.code, 1);
+  assert.equal(refused.json.error, "invalid-seats");
+  assert.equal(refused.json.message, `Unknown seat name "mystery". Seat names: ${seatNames().join(", ")}.`);
+  assert.match(refused.json.message, /claude, codex, agy, deepseek, glm/);
 });

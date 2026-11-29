@@ -25,7 +25,7 @@ Write a JSON file with exactly these keys:
   - `open`: a matter of judgement, where a vote would mislead. Each seat answers in its own words (at most 1500 characters) and, in Round 2, says which answers it agrees with. There is no vote: you judge how far the answers agree. Leave `options` empty.
 - `targets` is optional; a question or open council often has none. Every mode works in a folder that is not a git repository.
 - `claims` are the premises you want checked, each `observed` or `assumed`.
-- With no `--seat`, the council has the three default seats and lenses. To name seats, pass `--seat <family>:<lens>` for each (families `claude`, `codex`, `agy`; at most five seats, at most one Claude seat), and give opposing lenses to different families.
+- With no `--seat`, the council has the three default seats and lenses. To name seats, pass `--seat <name>:<lens>` for each, where the name is `claude`, `codex`, `agy` or a registered model (`deepseek`, `glm`, or one added with /agent:model add; `agent-companion.mjs model list`, run like the commands below, shows them). At most five seats, at most one Claude seat. Each seat belongs to its model's family, and two models of one family count as one family for the quorum, so give opposing lenses to different families.
 
 Run `council start --brief <file> --json`. It exits 1 when no quorum is possible (for example, when a provider CLI is missing and the seats left are from one family); report that message to the user and stop. A panel of one family is never called a council.
 

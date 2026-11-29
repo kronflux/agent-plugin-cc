@@ -3,11 +3,10 @@
 import process from "node:process";
 
 import { delegationOptions, resolveModelSelection } from "../model-selection.mjs";
-import { getProvider } from "../providers.mjs";
+import { getProvider, listProviders } from "../providers.mjs";
 import { readProviderUsage } from "../quota.mjs";
 import { readTaskInputFiles } from "../task-launch.mjs";
 import { resolveWorkspaceRoot } from "../workspace.mjs";
-import { familyProvider } from "./prompts.mjs";
 
 // A provider's task and runtime modules load only when a seat job is built, so the other
 // subcommands and the hooks never load them.
@@ -18,11 +17,12 @@ function loadProviderModules(provider) {
 /**
  * The `createJob` arguments of a seat's job: what `<provider>-companion.mjs task --background
  * --json --output-schema <schemaPath> --label <label> --run-id <runId> [--model <model>]` builds
- * for the same prompt in `cwd`. Resolves to `{ fields, label, warnings }`; throws for a family
- * with no provider.
+ * for the same prompt in `cwd`, `provider` being the seat's provider id. A provider other than
+ * Codex and Antigravity builds it through the `buildSeatJob(descriptor, options)` export of its
+ * harness's task module. Resolves to `{ fields, label, warnings }`; throws for a seat with no
+ * provider or a provider whose harness builds no seat job.
  */
-export async function buildSeatJob({ family, model = null, prompt, schemaPath, label, runId, cwd, requester }) {
-  const provider = familyProvider(family);
+export async function buildSeatJob({ provider, model = null, prompt, schemaPath, label, runId, cwd, requester }) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   if (provider === "codex") {
     const [{ buildTaskJobFields: buildCodexJobFields, buildTaskRunMetadata, resolveTaskSelection }, { readOutputSchema }] = await loadProviderModules(provider);
@@ -88,7 +88,14 @@ export async function buildSeatJob({ family, model = null, prompt, schemaPath, l
     );
     return { ...built, warnings: selection.warnings ?? [] };
   }
-  throw new Error(`The council family "${family}" has no provider.`);
+  const descriptor = provider ? listProviders().find((entry) => entry.id === provider) : null;
+  if (descriptor?.harness) {
+    const { buildSeatJob: buildHarnessSeatJob } = await import(`../../providers/${descriptor.harness}/commands/task.mjs`);
+    if (typeof buildHarnessSeatJob === "function") {
+      return buildHarnessSeatJob(descriptor, { model, prompt, schemaPath, label, runId, cwd, requester });
+    }
+  }
+  throw new Error(`The council seat provider "${provider}" builds no seat job.`);
 }
 
 /**
@@ -97,6 +104,6 @@ export async function buildSeatJob({ family, model = null, prompt, schemaPath, l
  * under `normalized`; others print the normalised object), or null when the read failed, timed
  * out or printed nothing readable: a failed read is no quota evidence.
  */
-export async function readSeatUsage(family, { cwd, env = process.env, timeoutMs }) {
-  return readProviderUsage(familyProvider(family), { cwd, env, timeoutMs });
+export async function readSeatUsage(provider, { cwd, env = process.env, timeoutMs }) {
+  return readProviderUsage(provider, { cwd, env, timeoutMs });
 }

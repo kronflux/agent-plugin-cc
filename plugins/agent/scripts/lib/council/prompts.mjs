@@ -21,7 +21,8 @@ export const FAMILIES = ["claude", "codex", "agy"];
 export const CUTOFF_NOTICE =
   "The other seats of the panel have answered. You have five minutes from now to give your answer in the required JSON form; after that the round closes without it.";
 
-const FAMILY_PROVIDERS = { claude: null, codex: "codex", agy: "agy" };
+// The seat name and family of the host, whose seats run as Claude subagents with no provider.
+const HOST_SEAT = "claude";
 
 export const DEFAULT_LENSES = {
   review: ["correctness", "security", "maintainability"],
@@ -65,28 +66,42 @@ function round2StanceRule(kind, ownLabel) {
   return "For a decision, set `stance` to your final choice among the options the brief names; for a review, set `stance` to null.";
 }
 
-// The provider id that runs a family's seats, or null for the host family and unknown names.
-export function familyProvider(family) {
-  const id = Object.prototype.hasOwnProperty.call(FAMILY_PROVIDERS, family) ? FAMILY_PROVIDERS[family] : null;
-  return id !== null && listProviders().some((provider) => provider.id === id) ? id : null;
+/** The names a seat can be given: `claude`, then the id of every provider in the provider list. */
+export function seatNames() {
+  return [HOST_SEAT, ...listProviders().map((provider) => provider.id)];
+}
+
+/**
+ * The family and provider of the seat name `name`: `claude` is the host family with no provider;
+ * a provider runs its own seats under its registry entry's family, or under its id when it has no
+ * entry. Null for a name that is neither.
+ */
+export function seatOf(name) {
+  if (name === HOST_SEAT) {
+    return { family: HOST_SEAT, provider: null };
+  }
+  const descriptor = listProviders().find((provider) => provider.id === name);
+  return descriptor ? { family: descriptor.entry?.family ?? descriptor.id, provider: descriptor.id } : null;
 }
 
 function parseSeatSpec(spec) {
   const text = String(spec);
   const colon = text.indexOf(":");
-  const family = colon === -1 ? "" : text.slice(0, colon).trim();
+  const name = colon === -1 ? "" : text.slice(0, colon).trim();
   const lens = colon === -1 ? "" : text.slice(colon + 1).trim();
-  if (!family || !lens) {
-    throw new Error(`Seat "${text}" must be <family>:<lens>.`);
+  if (!name || !lens) {
+    throw new Error(`Seat "${text}" must be <name>:<lens>.`);
   }
-  if (!FAMILIES.includes(family)) {
-    throw new Error(`Unknown seat family "${family}". Families: ${FAMILIES.join(", ")}.`);
+  const seat = seatOf(name);
+  if (!seat) {
+    throw new Error(`Unknown seat name "${name}". Seat names: ${seatNames().join(", ")}.`);
   }
-  return { family, lens };
+  return { name, ...seat, lens };
 }
 
-// Seats in order: the three default seats with the kind's lenses when no seat spec is given,
-// otherwise one seat per `<family>:<lens>` spec. A refused plan throws with the message to show.
+// Seats in order (`{ seat, family, provider, lens }`): the three default seats with the kind's
+// lenses when no seat spec is given, otherwise one seat per `<name>:<lens>` spec. A refused plan
+// throws with the message to show.
 export function planSeats({ kind, seatSpecs = [] } = {}) {
   const lenses = DEFAULT_LENSES[kind];
   if (!lenses) {
@@ -94,7 +109,7 @@ export function planSeats({ kind, seatSpecs = [] } = {}) {
   }
   const specs = seatSpecs ?? [];
   if (specs.length === 0) {
-    return FAMILIES.map((family, index) => ({ seat: `s${index + 1}`, family, lens: lenses[index] }));
+    return FAMILIES.map((family, index) => ({ seat: `s${index + 1}`, ...seatOf(family), lens: lenses[index] }));
   }
   if (specs.length > MAX_SEATS) {
     throw new Error(`A council has at most ${MAX_SEATS} seats.`);
@@ -102,19 +117,19 @@ export function planSeats({ kind, seatSpecs = [] } = {}) {
   const seen = new Set();
   let hostSeats = 0;
   return specs.map((spec, index) => {
-    const { family, lens } = parseSeatSpec(spec);
-    const key = `${family}:${lens}`;
+    const { name, family, provider, lens } = parseSeatSpec(spec);
+    const key = `${name}:${lens}`;
     if (seen.has(key)) {
       throw new Error(`Seat ${key} is given twice.`);
     }
     seen.add(key);
-    if (family === "claude") {
+    if (family === HOST_SEAT) {
       hostSeats += 1;
       if (hostSeats > 1) {
         throw new Error("A fourth or fifth seat goes to Codex or Antigravity before a second Claude seat.");
       }
     }
-    return { seat: `s${index + 1}`, family, lens };
+    return { seat: `s${index + 1}`, family, provider, lens };
   });
 }
 
