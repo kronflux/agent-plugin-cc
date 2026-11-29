@@ -5,7 +5,7 @@ import { outputCommandResult } from "../lib/companion-cli.mjs";
 import { readRequesterIdentity } from "../lib/host.mjs";
 import { decideNext, readJobView, resolveActionableTip, resolveExactJob, UnknownJobError } from "../lib/state.mjs";
 import { launchWorker, readTaskInputFiles } from "../lib/task-launch.mjs";
-import { forcedThreadWarning, parseMessageTokens, readMessage, splitMessageArguments } from "./send.mjs";
+import { forcedThreadWarning, parseMessageTokens, readMessage, refuseUnregisteredProvider, splitMessageArguments } from "./send.mjs";
 import { commandStateDir, reconcileAndPrune, retrying, withCommandStore } from "./store.mjs";
 
 export const usage = "resume <job-id|label> [--force] [--output-schema <file>] [--json] [--stdin | -] [--] [message]";
@@ -53,6 +53,7 @@ export async function run(argv) {
     if (!tip) {
       throw new UnknownJobError({ ref: reference });
     }
+    refuseUnregisteredProvider(tip);
     // A job id whose own continuation is the chain's active newest job names a decision already
     // taken; it is reported as that existing continuation.
     const exact = await retrying((opts) => resolveExactJob(store, reference, opts));

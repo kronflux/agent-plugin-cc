@@ -5,6 +5,7 @@ import process from "node:process";
 import * as cancelCommand from "./commands/cancel.mjs";
 import * as councilCommand from "./commands/council.mjs";
 import * as fleetCommand from "./commands/fleet.mjs";
+import * as modelCommand from "./commands/model.mjs";
 import * as resultCommand from "./commands/result.mjs";
 import * as resumeCommand from "./commands/resume.mjs";
 import * as sendCommand from "./commands/send.mjs";
@@ -24,7 +25,8 @@ const SUBCOMMANDS = {
   store: storeCommand,
   fleet: fleetCommand,
   worktree: worktreeCommand,
-  council: councilCommand
+  council: councilCommand,
+  model: modelCommand
 };
 
 function printUsage(subcommand = null) {

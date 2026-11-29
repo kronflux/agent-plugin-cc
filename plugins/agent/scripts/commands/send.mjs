@@ -4,6 +4,7 @@ import { HelpRequested, outputCommandResult } from "../lib/companion-cli.mjs";
 import { readStdinIfPiped } from "../lib/fs.mjs";
 import { readRequesterIdentity } from "../lib/host.mjs";
 import { sendToChain } from "../lib/mailbox.mjs";
+import { DEFAULT_PROVIDER_ID, listProviders } from "../lib/providers.mjs";
 import { providerLabelOf } from "../lib/render.mjs";
 import { UnknownJobError, readJobView, resolveActionableTip } from "../lib/state.mjs";
 import { DEFAULT_SEND_TIMEOUT_MS, launchWorker } from "../lib/task-launch.mjs";
@@ -168,6 +169,17 @@ export async function readMessage({ options, words }, name) {
   return words.join(" ").trim() || (await readStdinIfPiped()).trim();
 }
 
+/**
+ * Throws when the provider of the job `view` is no longer registered, such as a removed model: its
+ * thread cannot be continued, so a message or a continuation is refused before anything is stored.
+ */
+export function refuseUnregisteredProvider(view) {
+  const id = view?.provider ?? DEFAULT_PROVIDER_ID;
+  if (!listProviders().some((provider) => provider.id === id)) {
+    throw new Error(`Model "${id}" is no longer registered.`);
+  }
+}
+
 export function forcedThreadWarning(threadId, barrierJobId) {
   return `Thread ${threadId} was last used by job ${barrierJobId}, whose provider exit was not observed; it may still run and overlap this job.`;
 }
@@ -228,6 +240,7 @@ export async function run(argv) {
     if (!tip) {
       throw new UnknownJobError({ ref: reference });
     }
+    refuseUnregisteredProvider(tip);
     const outcome = await retrying((opts) => sendToChain(store, { ref: reference, observedTipId: tip.id }, { text, requester, force: options.force }, opts));
     let successor = null;
     if (outcome.outcome === "continued") {
