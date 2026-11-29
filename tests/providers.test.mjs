@@ -69,6 +69,10 @@ function importSpecifiers(source) {
 }
 
 test("every provider declares the full capability set and its hooks", () => {
+  assert.deepEqual(
+    listProviders().map((provider) => provider.id),
+    ["codex", "agy", "deepseek", "glm"]
+  );
   for (const provider of listProviders()) {
     assert.deepEqual(Object.keys(provider.capabilities).sort(), CAPABILITIES, provider.id);
     for (const hook of HOOKS) {
@@ -81,6 +85,15 @@ test("every provider declares the full capability set and its hooks", () => {
   }
 });
 
+test("every provider has an array of companion arguments and a harness", () => {
+  for (const provider of listProviders()) {
+    assert.ok(Array.isArray(provider.companionArgs), provider.id);
+    assert.ok(Object.isFrozen(provider.companionArgs), provider.id);
+    assert.equal(typeof provider.harness, "string", provider.id);
+  }
+  assert.deepEqual(getProvider("deepseek").companionArgs, ["--as", "deepseek"]);
+});
+
 test("a job without a provider field is a Codex job", () => {
   assert.equal(DEFAULT_PROVIDER_ID, "codex");
   assert.equal(providerForJob({ id: "task-old" }).id, "codex");
@@ -88,7 +101,7 @@ test("a job without a provider field is a Codex job", () => {
 });
 
 test("an unknown provider is an error that names the known ones", () => {
-  assert.throws(() => getProvider("nope"), /Unknown agent provider "nope"\. Known providers: codex, agy\./);
+  assert.throws(() => getProvider("nope"), /Unknown agent provider "nope"\. Known providers: codex, agy, deepseek, glm\./);
 });
 
 test("only lib/host.mjs names CLAUDE_ variables in shared code", () => {
@@ -98,7 +111,7 @@ test("only lib/host.mjs names CLAUDE_ variables in shared code", () => {
   assert.deepEqual(offenders, []);
 });
 
-const PROVIDER_NAME = /codex|agy|antigravity/i;
+const PROVIDER_NAME = /codex|agy|antigravity|deepseek|glm/i;
 // The host module reads two session variables that older sessions export; those two names are the
 // only provider-named text allowed in shared code.
 const LEGACY_NAMES = ["CODEX_COMPANION_SESSION_ID", "CODEX_COMPANION_TRANSCRIPT_PATH"];

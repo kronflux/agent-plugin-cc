@@ -296,6 +296,20 @@ export function providerLabelOf(view) {
   }
 }
 
+// The note of a job whose provider is no longer registered, such as a removed model; such a job
+// is shown under its stored provider id.
+function unregisteredNote(view) {
+  if (!view.provider) {
+    return [];
+  }
+  try {
+    getProvider(view.provider);
+    return [];
+  } catch {
+    return ["model no longer registered"];
+  }
+}
+
 /** One job of `status --json`: exactly the fields of the status contract, times as ISO strings. */
 function statusJsonJob(view) {
   const row = view.row;
@@ -415,7 +429,7 @@ function chainText(view) {
 // The notes a job carries beyond its state: question, error, stop state, unobserved exit.
 function jobNotes(view) {
   const row = view.row;
-  const notes = [];
+  const notes = [...unregisteredNote(view)];
   if (row.question) {
     notes.push(`Question: ${sanitizeAgentText(row.question)}`);
   }
@@ -595,7 +609,7 @@ export function renderStoreResult(view, { successor = null, logFile = null, quot
   } else {
     body = [`# ${row.title || "Job Result"}`, "", `Job: ${view.id}`, `State: ${view.state}`, "", sanitizeAgentText(row.error ?? "") || "No output was stored for this job."].join("\n");
   }
-  const notes = [...(quotaNote ? [quotaNote] : []), ...storedModelNote(view), ...resultNotes(view, logFile)];
+  const notes = [...unregisteredNote(view), ...(quotaNote ? [quotaNote] : []), ...storedModelNote(view), ...resultNotes(view, logFile)];
   if (view.state === "waiting" && row.question) {
     notes.push(`${label} is waiting for an answer: ${sanitizeAgentText(row.question)}`, `Reply with /agent:send ${view.id} <answer>.`);
   }

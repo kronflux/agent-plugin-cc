@@ -25,11 +25,14 @@ const GRACE_WINDOW_MS = Object.freeze({ win32: 60000, linux: 60000, darwin: 6000
 export const codexProvider = Object.freeze({
   id: "codex",
   label: "Codex",
+  harness: "codex",
   // The script whose command line identifies a foreground Codex job's process.
   processMarker: "codex-companion.mjs",
   progressLabel: "codex",
   // The companion that starts and runs this provider's jobs.
   companionScript: fileURLToPath(new URL("../../codex-companion.mjs", import.meta.url)),
+  // The arguments the companion takes before its subcommand.
+  companionArgs: Object.freeze([]),
   capabilities: Object.freeze({
     structuredOutput: true,
     resume: true,

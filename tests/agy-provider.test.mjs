@@ -1865,7 +1865,7 @@ test("an agy task from the last review uses a Codex review of this session", (t)
 
   const elsewhere = run("node", [AGY, "task", "--from-last-review", "fix", "it"], { cwd: ctx.repo, env: { ...ctx.env, AGENT_PLUGIN_SESSION_ID: "session-other" } });
   assert.equal(elsewhere.status, 1, elsewhere.stdout);
-  assert.match(elsewhere.stderr, /No finished review with output was found in this session\. Run \/agent:codex-review or \/agent:agy-review first\./);
+  assert.match(elsewhere.stderr, /No finished review with output was found in this session\. Run \/agent:codex-review or \/agent:agy-review( or \/agent:\S+-review)* first\./);
 });
 
 test("an agy task reads its prompt from --prompt-file", (t) => {

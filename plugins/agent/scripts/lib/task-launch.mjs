@@ -124,8 +124,15 @@ export function extractQuestion({ text = "", json = null, allowQuestions = false
 // when a worker is first launched.
 const requireModule = createRequire(import.meta.url);
 
-function workerEntry(providerId) {
-  return process.env.AGENT_PLUGIN_TEST_WORKER_ENTRY || requireModule("./providers.mjs").getProvider(providerId).companionScript;
+// The script that runs a worker of the provider `providerId`, then the arguments it takes before
+// its subcommand. AGENT_PLUGIN_TEST_WORKER_ENTRY replaces both.
+function workerCommand(providerId) {
+  const override = process.env.AGENT_PLUGIN_TEST_WORKER_ENTRY;
+  if (override) {
+    return [override];
+  }
+  const provider = requireModule("./providers.mjs").getProvider(providerId);
+  return [provider.companionScript, ...provider.companionArgs];
 }
 
 function timeLeft(deadline) {
@@ -156,8 +163,7 @@ export async function launchWorker(store, stateDir, jobId, { deadline = undefine
   if (worktreePath && fs.existsSync(worktreeRemovalMarker(worktreePath))) {
     return null;
   }
-  const entry = workerEntry(view.provider);
-  const args = [...NODE_LAUNCH_FLAGS, entry, "worker", "--state-dir", stateDir, "--job", jobId];
+  const args = [...NODE_LAUNCH_FLAGS, ...workerCommand(view.provider), "worker", "--state-dir", stateDir, "--job", jobId];
   boundary("spawn");
   let attempt;
   try {

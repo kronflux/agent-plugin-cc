@@ -433,7 +433,7 @@ function firstChars(text, limit = 200) {
 // The readiness of one provider from its `setup --json` run.
 async function checkProvider(id, { cwd, env }) {
   const provider = getProvider(id);
-  const outcome = await runCompanion(provider.companionScript, ["setup", "--json"], { cwd, env, timeoutMs: PROVIDER_CHECK_TIMEOUT_MS });
+  const outcome = await runCompanion(provider.companionScript, [...provider.companionArgs, "setup", "--json"], { cwd, env, timeoutMs: PROVIDER_CHECK_TIMEOUT_MS });
   if (outcome.timedOut) {
     return { id, ok: false, reason: `no answer within ${PROVIDER_CHECK_TIMEOUT_MS / 1000} seconds` };
   }
@@ -627,12 +627,14 @@ function firstLine(text) {
 /**
  * Starts one member as a labelled background job of `runId` through its provider's companion.
  * Resolves to `{ jobId }` when the companion exits 0 with a non-empty `jobId` in its JSON reply,
- * else to `{ startError }` with a non-empty reason. `companionScript` replaces the provider's.
+ * else to `{ startError }` with a non-empty reason. `companionScript` replaces the provider's
+ * script and the arguments it takes before its subcommand.
  */
 export async function startMember(member, { cwd = process.cwd(), env = process.env, runId, companionScript = null } = {}) {
   const id = member.provider;
-  const script = companionScript ?? getProvider(id).companionScript;
-  const outcome = await runCompanion(script, memberStartArguments(member, runId), { cwd, env, timeoutMs: MEMBER_START_TIMEOUT_MS });
+  const provider = companionScript ? null : getProvider(id);
+  const [script, ...leading] = provider ? [provider.companionScript, ...provider.companionArgs] : [companionScript];
+  const outcome = await runCompanion(script, [...leading, ...memberStartArguments(member, runId)], { cwd, env, timeoutMs: MEMBER_START_TIMEOUT_MS });
   if (outcome.timedOut) {
     return { startError: `${id} companion gave no answer within ${MEMBER_START_TIMEOUT_MS / 1000} seconds` };
   }

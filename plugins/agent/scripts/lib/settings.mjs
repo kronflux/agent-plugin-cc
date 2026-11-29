@@ -62,9 +62,21 @@ export function resolveSetting(key, { provider = null, workspaceRoot, flag } = {
   throw new Error(`Unknown setting "${key}".`);
 }
 
-/** The sandbox of a job: read-only unless it may write, else the resolved write sandbox. */
-export function writeSandboxFor(workspaceRoot, write) {
-  return write ? resolveSetting("writeSandbox", { workspaceRoot }).value : "read-only";
+/**
+ * The sandbox of a job: read-only unless it may write, else the resolved write sandbox. With
+ * `modes` (the sandbox modes the provider supports, weakest first) a resolved value the provider
+ * does not support becomes its strongest write mode: the last entry that is not read-only.
+ */
+export function writeSandboxFor(workspaceRoot, write, { modes = null } = {}) {
+  if (!write) {
+    return "read-only";
+  }
+  const value = resolveSetting("writeSandbox", { workspaceRoot }).value;
+  if (!Array.isArray(modes) || modes.includes(value)) {
+    return value;
+  }
+  const writeModes = modes.filter((mode) => mode !== "read-only");
+  return writeModes.length > 0 ? writeModes[writeModes.length - 1] : value;
 }
 
 // ---------------------------------------------------------------------------------------------

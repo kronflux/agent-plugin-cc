@@ -44,14 +44,15 @@ export function quotaSentence(label, { resetsAt = null } = {}) {
  * Reads a provider's usage through its companion's `usage --json`, stopped after `timeoutMs`.
  * Resolves to `{ raw, normalized }` (a report that carries its normalised form under `normalized`
  * keeps the whole reply as `raw`; another is the normalised object itself), or null when the read
- * failed, timed out or printed nothing readable.
+ * failed, timed out or printed nothing readable, and for a provider that reads no usage report
+ * (no `quotaBuckets`).
  */
 export async function readProviderUsage(providerId, { cwd, env = process.env, timeoutMs }) {
-  const script = providerOrNull(providerId)?.companionScript;
-  if (!script || !(timeoutMs > 0)) {
+  const provider = providerOrNull(providerId);
+  if (!provider?.companionScript || !provider.quotaBuckets || !(timeoutMs > 0)) {
     return null;
   }
-  const outcome = await runCompanion(script, ["usage", "--json"], { cwd, env, timeoutMs });
+  const outcome = await runCompanion(provider.companionScript, [...(provider.companionArgs ?? []), "usage", "--json"], { cwd, env, timeoutMs });
   if (outcome.timedOut || outcome.error || outcome.code !== 0) {
     return null;
   }

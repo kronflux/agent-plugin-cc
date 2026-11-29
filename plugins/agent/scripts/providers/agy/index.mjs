@@ -20,11 +20,14 @@ const GRACE_WINDOW_MS = 60000;
 export const agyProvider = Object.freeze({
   id: "agy",
   label: "Antigravity",
+  harness: "agy",
   // The script whose command line identifies a foreground agy job's process.
   processMarker: "agy-companion.mjs",
   progressLabel: "agy",
   // The companion that starts and runs this provider's jobs.
   companionScript: fileURLToPath(new URL("../../agy-companion.mjs", import.meta.url)),
+  // The arguments the companion takes before its subcommand.
+  companionArgs: Object.freeze([]),
   capabilities: Object.freeze({
     structuredOutput: true,
     resume: true,
