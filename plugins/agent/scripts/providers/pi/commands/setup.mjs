@@ -196,6 +196,7 @@ export async function handleSetup(argv, provider) {
     sources: settingSources(delegation, null),
     delegation,
     notes: [FULL_ACCESS_NOTE],
+    contracts: provider.contractSummary(pi?.version ?? null),
     actionsTaken,
     nextSteps
   };
@@ -213,7 +214,10 @@ export async function handleSetup(argv, provider) {
     `- agent folder: ${settings.agentDir ?? "Pi's default"}`,
     ...delegationLines(delegation, { chosenBy: provider.label }),
     "",
-    FULL_ACCESS_NOTE
+    FULL_ACCESS_NOTE,
+    "",
+    "Cleanup:",
+    ...report.contracts.map((line) => `- ${line}`)
   ];
   if (actionsTaken.length > 0) {
     lines.push("", "Actions taken:", ...actionsTaken.map((action) => `- ${action}`));

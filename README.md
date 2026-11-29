@@ -568,6 +568,13 @@ runs, `/agent:send` gives the model a message that it reads during the running t
 tool calls in progress, and `/agent:cancel` interrupts the turn, then stops the process. The
 effort levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 
+The plugin starts Pi with its extensions, skills, prompt templates, context files and MCP servers
+off, so the model gets a small first request. Measured with Pi 1.7.0 and an OpenAI tokenizer, the
+system prompt and tool definitions take about 1,200 tokens for a read-only job and about 1,800 for a
+write job, before the task text. The plugin is tested with Pi 1.7; a job on another version runs and
+its result carries a warning line. Job sessions are kept in the plugin's data folder, apart from
+your own Pi sessions.
+
 ### `/agent:deepseek-delegate`
 
 Hands a task to DeepSeek through the `agent:deepseek-delegate` subagent. It works like
@@ -792,9 +799,10 @@ whatever the mode.
 **Seats and lenses.** Each seat answers through a lens. A review uses correctness, security and
 maintainability; a decision uses what could fail, first principles, and the cost of carrying it out;
 a question or open council uses evidence, first principles and counterexamples.
-`--seat <family>:<lens>` (families `claude`, `codex`, `agy`) names the seats instead: at most five,
-at most one Claude seat, and opposing lenses go to different families. `--model <family>=<value>`
-picks a seat's model. A council needs at least two seats from two families; `council start` refuses
+`--seat <name>:<lens>` names the seats instead: the name is `claude`, `codex`, `agy` or a registered
+model such as `deepseek` or `glm` (`/agent:model list` shows them). At most five seats, at most one
+Claude seat, and opposing lenses go to different families. A registered model is its own family
+unless it was added with `--family`. `--model <name>=<value>` picks a seat's model. A council needs at least two seats from two families; `council start` refuses
 one seat, and refuses with `No quorum possible: ...` when the seats whose CLI is ready are from one
 family. A seat whose provider check fails is kept as `missing-cli`. A provider seat's job carries
 the label `<run-id>-<seat>` and the council's run id, so `/agent:status` lists it.
