@@ -1163,6 +1163,71 @@ CREATE TRIGGER council_agreement_delete BEFORE DELETE ON council_agreements
 BEGIN SELECT RAISE(ABORT,'council agreement cannot be deleted'); END;
 `;
 
+// The provider limit SCHEMA_V1 wrote into the jobs and thread_barriers tables.
+const PROVIDER_CHECK = " CHECK (provider IN ('codex','agy'))";
+
+// Runs `fn` with PRAGMA writable_schema on. A connection in defensive mode (the node:sqlite
+// default on newer Node lines) ignores the pragma; its defensive mode is lifted for `fn` and set
+// again afterwards. The schema is reloaded when `fn` ends.
+function withWritableSchema(db, fn) {
+  const writable = () => {
+    db.exec("PRAGMA writable_schema = ON");
+    return Number(db.prepare("PRAGMA writable_schema").get().writable_schema) === 1;
+  };
+  let defensiveLifted = false;
+  try {
+    let ready = writable();
+    if (!ready && typeof db.enableDefensive === "function") {
+      db.enableDefensive(false);
+      defensiveLifted = true;
+      ready = writable();
+    }
+    if (!ready) {
+      throw new Error("The job store schema cannot be rewritten on this connection (PRAGMA writable_schema is refused).");
+    }
+    fn();
+  } finally {
+    db.exec("PRAGMA writable_schema = RESET");
+    if (defensiveLifted) {
+      db.enableDefensive(true);
+    }
+  }
+}
+
+// Removes PROVIDER_CHECK from the stored definition of each of `tables` by rewriting its text in
+// sqlite_schema, SQLite's documented procedure for dropping a CHECK constraint, and bumps
+// schema_version so every connection reloads the schema. A table without the clause is left as
+// it is; a table that limits its providers in another form is refused.
+function dropProviderChecks(db, tables) {
+  const changes = [];
+  for (const name of tables) {
+    const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name);
+    if (typeof row?.sql !== "string") {
+      throw new Error(`The job store has no ${name} table.`);
+    }
+    if (row.sql.includes(PROVIDER_CHECK)) {
+      changes.push({ name, sql: row.sql.replace(PROVIDER_CHECK, "") });
+    } else if (/CHECK\s*\(\s*provider\s+IN\b/i.test(row.sql)) {
+      throw new Error(`The job store table ${name} limits its providers in a form this version does not know.`);
+    }
+  }
+  if (changes.length === 0) {
+    return;
+  }
+  withWritableSchema(db, () => {
+    const update = db.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?");
+    for (const { name, sql } of changes) {
+      update.run(sql, name);
+    }
+    const version = Number(db.prepare("PRAGMA schema_version").get().schema_version);
+    db.exec(`PRAGMA schema_version = ${version + 1}`);
+  });
+  const check = db.prepare("PRAGMA integrity_check").all();
+  if (check.length !== 1 || check[0].integrity_check !== "ok") {
+    throw new Error(`The job store failed its integrity check after the provider limit was removed: ${JSON.stringify(check)}`);
+  }
+}
+
 /**
  * The schema migrations in order, one entry per schema version. `openStore` applies every entry
  * above the stored `user_version` in one transaction. A new version appends an entry.
@@ -1212,6 +1277,14 @@ export const MIGRATIONS = Object.freeze([
     apply(db) {
       // Additive: the question and open council modes; no earlier council table, row or trigger changes.
       db.exec(SCHEMA_COUNCIL_MODES);
+    }
+  }),
+  Object.freeze({
+    version: 7,
+    apply(db) {
+      // Any provider id: the jobs and thread_barriers tables lose their two-provider CHECK. Rows,
+      // indexes and triggers are unchanged.
+      dropProviderChecks(db, ["jobs", "thread_barriers"]);
     }
   })
 ]);

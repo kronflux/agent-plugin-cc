@@ -238,17 +238,17 @@ async function libChildWithin(op, args, env, timeoutMs = 60000) {
 }
 
 test("migration 2 creates the council tables once", { timeout: 120000 }, async (t) => {
-  assert.equal(store.SCHEMA_VERSION, 6);
-  assert.equal(store.MIGRATIONS.at(-1).version, 6);
+  assert.equal(store.SCHEMA_VERSION, 7);
+  assert.equal(store.MIGRATIONS.at(-1).version, 7);
   const stateDir = makeStoreDir(t);
   const countFile = path.join(stateDir, "migrations.txt");
   const env = { AGENT_PLUGIN_TEST_MIGRATION_COUNT_FILE: countFile, FIXTURE_START_AT: String(Date.now() + 1500) };
   const results = await Promise.all([0, 1].map(() => libChildWithin("fixture.coldOpen", [stateDir], env)));
   for (const result of results) {
     assert.equal(result.ok, true, JSON.stringify(result.error));
-    assert.equal(result.value.userVersion, 6);
+    assert.equal(result.value.userVersion, 7);
   }
-  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 6);
+  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 7);
   assert.deepEqual(
     rawAll(stateDir, "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'council\\_%' ESCAPE '\\' ORDER BY name").map((r) => r.name),
     COUNCIL_TABLES
@@ -1180,7 +1180,7 @@ test("migration 5 adds the extension tables to a version-4 store once and keeps 
     delete process.env.AGENT_PLUGIN_TEST_MIGRATION_COUNT_FILE;
   }
   assert.equal(fs.readFileSync(countFile, "utf8").trim().split(/\r?\n/).length, 1);
-  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 6);
+  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 7);
   assert.deepEqual(migration4Rows(stateDir), before);
   assert.deepEqual(rawAll(stateDir, "PRAGMA foreign_key_check"), []);
   const names = (type) =>
@@ -1277,7 +1277,7 @@ test("migration 6 adds the mode tables to a populated version-5 store once and k
     delete process.env.AGENT_PLUGIN_TEST_MIGRATION_COUNT_FILE;
   }
   assert.equal(fs.readFileSync(countFile, "utf8").trim().split(/\r?\n/).length, 1);
-  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 6);
+  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 7);
   assert.deepEqual(rowsOf(), before);
   assert.deepEqual(rawAll(stateDir, "PRAGMA foreign_key_check"), []);
   const names = (type) =>

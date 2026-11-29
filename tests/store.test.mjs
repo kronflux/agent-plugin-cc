@@ -270,16 +270,94 @@ test("a version-1 store migrates to the current columns with old rows null", (t)
   db.close();
   rawExec(stateDir, `UPDATE jobs SET exec_gen = 1, claimed_at = 1, worker_pid = 11, worker_group_id = 11, provider_pid = 12 WHERE id = '${jobId}'`);
   asVersion1Store(stateDir);
-  assert.equal(store.SCHEMA_VERSION, 6);
+  assert.equal(store.SCHEMA_VERSION, 7);
   const migrated = store.openStore(stateDir);
   migrated.close();
-  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 6);
+  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 7);
   const columns = rawAll(stateDir, "PRAGMA table_info(jobs)").map((column) => column.name);
   for (const name of COLUMNS_AFTER_V1) {
     assert.ok(columns.includes(name), `the ${name} column was not added`);
   }
   const row = rawAll(stateDir, "SELECT provider_pid, worker_group_id, provider_group_id, provider_exit_seen_at FROM jobs WHERE id = ?", [jobId])[0];
   assert.deepEqual(row, { provider_pid: 12, worker_group_id: 11, provider_group_id: null, provider_exit_seen_at: null });
+});
+
+// Writes a store of schema version 6 through the first six migrations on a plain connection, with
+// a completed codex job, a claimed agy job and one thread barrier.
+function createVersion6Store(stateDir) {
+  const storeDir = path.join(stateDir, "store");
+  fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+  const db = new DatabaseSync(path.join(storeDir, "state.db"));
+  try {
+    db.exec("PRAGMA journal_mode=WAL");
+    db.exec("PRAGMA foreign_keys=ON");
+    db.exec("BEGIN IMMEDIATE");
+    for (const migration of store.MIGRATIONS.filter((entry) => entry.version <= 6)) {
+      migration.apply(db);
+      db.exec(`PRAGMA user_version = ${migration.version}`);
+    }
+    db.exec("PRAGMA defer_foreign_keys = ON");
+    const insertChain = db.prepare("INSERT INTO chains (id, tip_job_id, live_label, created_at, activity_at) VALUES (?, ?, ?, 1, 1)");
+    insertChain.run("c1", "c1", null);
+    insertChain.run("c2", "c2", "live-agy");
+    db.prepare(
+      `INSERT INTO jobs (id, chain_id, provider, kind, title, prompt, request_json, cwd, created_at, updated_at,
+         thread_id, end_state, end_at, end_by, result_text)
+       VALUES ('c1', 'c1', 'codex', 'task', 'done', 'p', '{}', '.', 1, 2, 'thread-1', 'completed', 2, 'worker', 'ok')`
+    ).run();
+    db.prepare(
+      `INSERT INTO jobs (id, chain_id, provider, kind, title, label, prompt, request_json, cwd, session_id, created_at,
+         updated_at, exec_gen, claimed_at, worker_pid, worker_group_id, provider_pid, provider_group_id, active_thread_key)
+       VALUES ('c2', 'c2', 'agy', 'review', 'running', 'live-agy', 'q', '{"cwd":"."}', '.', 'session-1', 3, 4, 1, 4,
+         11, 11, 12, 12, 'agy:thread-2')`
+    ).run();
+    db.prepare("INSERT INTO thread_barriers (provider, thread_id, job_id, created_at) VALUES ('codex', 'thread-1', 'c1', 5)").run();
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+function schemaObjects(stateDir, types) {
+  return rawAll(
+    stateDir,
+    `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN (${types.map(() => "?").join(", ")}) ORDER BY name`,
+    types
+  );
+}
+
+test("a store of version 6 keeps its jobs and takes a new provider id", (t) => {
+  const stateDir = makeStoreDir(t);
+  createVersion6Store(stateDir);
+  const before = dumpTables(stateDir);
+  const indexesAndTriggers = schemaObjects(stateDir, ["index", "trigger"]);
+  assert.equal(before.user_version, 6);
+  assert.equal(before.jobs.length, 2);
+  assert.equal(before.thread_barriers.length, 1);
+
+  const db = store.openStore(stateDir);
+  t.after(() => db.close());
+  const after = dumpTables(stateDir);
+  assert.deepEqual(after, { ...before, user_version: store.SCHEMA_VERSION });
+  assert.deepEqual(schemaObjects(stateDir, ["index", "trigger"]), indexesAndTriggers);
+
+  const { jobId } = state.createJob(db, jobFields({ provider: "deepseek" }));
+  rawExec(stateDir, "INSERT INTO thread_barriers (provider, thread_id, job_id, created_at) VALUES ('deepseek', 'thread-9', ?, 6)", [
+    jobId
+  ]);
+  assert.equal(rawAll(stateDir, "SELECT provider FROM jobs WHERE id = ?", [jobId])[0].provider, "deepseek");
+
+  assert.equal(store.SCHEMA_VERSION, 7);
+  assert.equal(rawAll(stateDir, "PRAGMA user_version")[0].user_version, 7);
+  assert.deepEqual(rawAll(stateDir, "PRAGMA integrity_check"), [{ integrity_check: "ok" }]);
+  assert.deepEqual(rawAll(stateDir, "PRAGMA foreign_key_check"), []);
+  for (const table of schemaObjects(stateDir, ["table"]).filter((row) => ["jobs", "thread_barriers"].includes(row.name))) {
+    assert.ok(!/provider\s+IN/i.test(table.sql), `${table.name} still limits its providers: ${table.sql}`);
+    assert.ok(/\)\s*STRICT\s*$/.test(table.sql), `${table.name} is no longer STRICT: ${table.sql}`);
+  }
+  assert.throws(() => rawExec(stateDir, "UPDATE jobs SET end_reason = 'x' WHERE id = 'c1'"), /end decision is immutable/);
+  assert.throws(() => rawExec(stateDir, "UPDATE jobs SET provider = X'00' WHERE id = 'c1'"), /cannot store BLOB value in TEXT column/);
 });
 
 test("the schema rejects every mutation the triggers guard", (t) => {
