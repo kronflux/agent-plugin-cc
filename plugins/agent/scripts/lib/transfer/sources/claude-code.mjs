@@ -69,6 +69,19 @@ const OPEN_ITEM_CHARS = 200;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
 const THINKING_BLOCKS = new Set(["thinking", "redacted_thinking"]);
+// The longest text an excerpt keeps; the handoff cuts each kind further to its own budget.
+const EXCERPT_CHARS = 20000;
+// The longest string a tool input keeps inside an excerpt.
+const INPUT_STRING_CHARS = 4000;
+const RECENT_EVENTS = 40;
+const RECENT_KINDS = new Set(["user", "assistant", "tool-call", "tool-result"]);
+// User text that Claude Code writes for a slash command or its output, not a request.
+const COMMAND_MARKUP = /^\s*<(command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat)>/;
+// A tool result names its stored output by a path into the session's tool-results folder. The
+// folder name is found first and the path is widened from it to the nearest boundaries, because a
+// pattern that starts with an open character class restarts at every position of a long word.
+const STORED_RESULT_MARKER = /tool-results[\\/]/;
+const PATH_BOUNDARY = /[\s"'<>`]/;
 
 // For each resource kind: how it ties to the session, its format, and one way to read it.
 const READ_HINTS = {
@@ -203,7 +216,11 @@ function createTranscriptCensus() {
     lastTodo: null,
     subagentCalls: [],
     resultIds: new Set(),
-    agentResults: new Set()
+    agentResults: new Set(),
+    toolNames: new Map(),
+    // Raw texts, redacted and cut only when the excerpts are built, so a long transcript is not
+    // redacted twice.
+    excerpts: { lastRequest: null, currentState: null, compactions: [], recent: [], lastError: null }
   };
 }
 
@@ -353,31 +370,250 @@ function addToolUse(census, block, line) {
   }
 }
 
-// Reads the snapshot one line at a time; a line that is not a JSON object is only counted.
-async function readTranscript(snapshotPath) {
-  const census = createTranscriptCensus();
-  const lines = readline.createInterface({ input: fs.createReadStream(snapshotPath), crlfDelay: Infinity });
+function toolResultText(block) {
+  const { content } = block;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  return content
+    .map((part) => (part?.type === "text" && typeof part.text === "string" ? part.text : part?.type === "image" ? "[image]" : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function storedResultFile(text) {
+  const marker = STORED_RESULT_MARKER.exec(text);
+  if (!marker) {
+    return null;
+  }
+  let start = marker.index;
+  while (start > 0 && !PATH_BOUNDARY.test(text[start - 1])) {
+    start -= 1;
+  }
+  const nameStart = marker.index + marker[0].length;
+  let end = nameStart;
+  while (end < text.length && !PATH_BOUNDARY.test(text[end])) {
+    end += 1;
+  }
+  return end > nameStart ? text.slice(start, end).replace(/[.,;:)\]]+$/, "") : null;
+}
+
+// The events of one record, in block order, and the reason a record yields none when it is a
+// meta, system or sidechain record.
+function recordEvents(record, line) {
+  if (record.isSidechain) {
+    return { skip: "sidechain", events: [] };
+  }
+  if (record.type === "system") {
+    return { skip: "system", events: [] };
+  }
+  if (record.isMeta) {
+    return { skip: "meta", events: [] };
+  }
+  const time = typeof record.timestamp === "string" ? record.timestamp : null;
+  const events = [];
+  if (record.type === "user") {
+    if (record.isCompactSummary) {
+      events.push({ kind: "compaction", line, time, text: messageText(record) });
+      return { skip: null, events };
+    }
+    const content = record.message?.content;
+    if (typeof content === "string") {
+      if (content.trim()) {
+        events.push({ kind: "user", line, time, text: content });
+      }
+      return { skip: null, events };
+    }
+    for (const block of contentBlocks(record)) {
+      if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+        events.push({ kind: "user", line, time, text: block.text });
+      } else if (block.type === "tool_result") {
+        const text = toolResultText(block);
+        const event = {
+          kind: "tool-result",
+          line,
+          time,
+          text,
+          toolUseId: typeof block.tool_use_id === "string" ? block.tool_use_id : null,
+          isError: block.is_error === true
+        };
+        const storedFile = storedResultFile(text);
+        if (storedFile) {
+          event.storedFile = storedFile;
+        }
+        events.push(event);
+      }
+    }
+  } else if (record.type === "assistant") {
+    for (const block of contentBlocks(record)) {
+      if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
+        events.push({ kind: "thinking", line, time, text: block.thinking });
+      } else if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+        events.push({ kind: "assistant", line, time, text: block.text });
+      } else if (block.type === "tool_use" && typeof block.name === "string") {
+        events.push({
+          kind: "tool-call",
+          line,
+          time,
+          tool: block.name,
+          input: block.input && typeof block.input === "object" ? block.input : {},
+          toolUseId: typeof block.id === "string" ? block.id : null
+        });
+      }
+    }
+  }
+  return { skip: null, events };
+}
+
+// Keeps what the handoff needs from the main conversation: the last request, the last assistant
+// text, every compaction summary, the events since the newest compaction and the last failed
+// tool call after the last assistant text.
+function addExcerpts(census, record, line) {
+  const { skip, events } = recordEvents(record, line);
+  if (skip) {
+    return;
+  }
+  const state = census.excerpts;
+  if (record.type === "user" && !record.isCompactSummary && !events.some((event) => event.kind === "tool-result")) {
+    const text = events.map((event) => event.text).join("\n");
+    if (text.trim() && !COMMAND_MARKUP.test(text)) {
+      state.lastRequest = { text, line };
+    }
+  }
+  if (record.type === "assistant") {
+    const text = messageText(record);
+    if (text.trim()) {
+      state.currentState = { text, line };
+      state.lastError = null;
+    }
+  }
+  for (const event of events) {
+    if (event.kind === "compaction") {
+      state.compactions.unshift({ text: event.text, line, time: event.time });
+      state.recent = [];
+    } else if (RECENT_KINDS.has(event.kind)) {
+      state.recent.push(event);
+      if (state.recent.length > RECENT_EVENTS) {
+        state.recent.shift();
+      }
+    }
+    if (event.kind === "tool-call" && event.toolUseId) {
+      census.toolNames.set(event.toolUseId, event.tool);
+    } else if (event.kind === "tool-result" && event.isError) {
+      state.lastError = { tool: census.toolNames.get(event.toolUseId) ?? null, text: event.text, line };
+    }
+  }
+}
+
+// Redacts and cuts `text` to `limit` characters. The cut is made after redaction, on a slice a
+// little longer than the limit, so a secret that crosses the limit is still recognised.
+function clip(text, limit) {
+  const value = String(text ?? "");
+  return redactSecrets(value.slice(0, limit + 256)).slice(0, limit);
+}
+
+function clipInput(value) {
+  if (typeof value === "string") {
+    return clip(value, INPUT_STRING_CHARS);
+  }
+  if (Array.isArray(value)) {
+    return value.map(clipInput);
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, clipInput(entry)]));
+  }
+  return value;
+}
+
+function clipEvent(event) {
+  const result = { kind: event.kind, line: event.line, time: event.time };
+  if (event.kind === "tool-call") {
+    Object.assign(result, { tool: event.tool, input: clipInput(event.input), toolUseId: event.toolUseId });
+    return result;
+  }
+  result.text = clip(event.text, EXCERPT_CHARS);
+  result.chars = event.text.length;
+  if (event.kind === "tool-result") {
+    result.toolUseId = event.toolUseId;
+    result.isError = event.isError;
+    if (event.storedFile) {
+      result.storedFile = event.storedFile;
+    }
+  }
+  return result;
+}
+
+function clipExcerpt(excerptValue) {
+  return excerptValue ? { ...excerptValue, text: clip(excerptValue.text, EXCERPT_CHARS), chars: excerptValue.text.length } : null;
+}
+
+// Calls `onRecord(record, line)` for each JSON object line of `file`, read as a stream, and
+// `onUnparseable()` for each other non-blank line.
+async function forEachRecord(file, onRecord, onUnparseable = () => {}) {
+  const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
   let line = 0;
   for await (const text of lines) {
     line += 1;
     if (!text.trim()) {
       continue;
     }
-    census.recordCount += 1;
     let record;
     try {
       record = JSON.parse(text);
     } catch {
-      census.unparseableLines += 1;
+      onUnparseable(line);
       continue;
     }
     if (!record || typeof record !== "object" || Array.isArray(record)) {
-      census.unparseableLines += 1;
+      onUnparseable(line);
       continue;
     }
-    addRecord(census, record, line);
+    onRecord(record, line);
   }
+}
+
+// Reads the snapshot one line at a time; a line that is not a JSON object is only counted.
+async function readTranscript(snapshotPath) {
+  const census = createTranscriptCensus();
+  await forEachRecord(
+    snapshotPath,
+    (record, line) => {
+      census.recordCount += 1;
+      addRecord(census, record, line);
+      addExcerpts(census, record, line);
+    },
+    () => {
+      census.recordCount += 1;
+      census.unparseableLines += 1;
+    }
+  );
   return census;
+}
+
+/**
+ * Streams the events of a Claude Code transcript (main or sub-agent) in order, one call of
+ * `onEvent` per event: `{ kind, line, time, text?, tool?, input?, toolUseId?, isError?,
+ * storedFile? }`, where `kind` is "user", "assistant", "thinking", "tool-call", "tool-result" or
+ * "compaction" and `storedFile` names the tool-results file a result points to. Texts are raw;
+ * the caller redacts what it copies. Meta, system and sidechain records yield no event and are
+ * counted; in a sub-agent transcript pass `includeSidechain` to read its records.
+ */
+export async function readTranscriptEvents(transcriptPath, { onEvent, includeSidechain = false }) {
+  const skipped = { meta: 0, system: 0, sidechain: 0 };
+  await forEachRecord(transcriptPath, (record, line) => {
+    const { skip, events } = recordEvents(includeSidechain && record.isSidechain ? { ...record, isSidechain: false } : record, line);
+    if (skip) {
+      skipped[skip] += 1;
+      return;
+    }
+    for (const event of events) {
+      onEvent(event);
+    }
+  });
+  return { skipped };
 }
 
 function fileResource(kind, file, { hash, relatesTo = null }) {
@@ -497,7 +733,11 @@ function shellSnapshots(profileDir, startedAt, endedAt) {
  * locates the session's other files; `snapshot` ({ path, bytes, sha256, takenAt }) is the one copy
  * of the transcript that is read, line by line. Sub-agent files are read and hashed, the prompt
  * history is read for this session's lines, and every other file is listed and never opened.
- * Text excerpts are redacted and cut.
+ * Text excerpts are redacted and cut. `excerpts` holds, from the main conversation, the last
+ * request, the current state (the last assistant text), every compaction summary newest first,
+ * the last 40 user, assistant, tool-call and tool-result events after the newest compaction, and
+ * the open items: open to-dos, sub-agents that had not returned and a tool call that failed after
+ * the last assistant text. Excerpt texts carry `chars`, the length before the cut.
  */
 export async function readClaudeSession(transcriptPath, { snapshot, profileDir, now = () => new Date() }) {
   const census = await readTranscript(snapshot.path);
@@ -563,6 +803,23 @@ export async function readClaudeSession(transcriptPath, { snapshot, profileDir, 
   });
   const todos = census.lastTodo?.todos ?? [];
   const openTodos = todos.filter((todo) => todo.status !== "completed");
+  const todoItems = openTodos.map((todo) => ({ kind: "todo", text: excerpt(String(todo.content ?? ""), OPEN_ITEM_CHARS) }));
+  const { lastError } = census.excerpts;
+  const excerpts = {
+    lastRequest: clipExcerpt(census.excerpts.lastRequest),
+    currentState: clipExcerpt(census.excerpts.currentState),
+    compactions: census.excerpts.compactions.map(clipExcerpt),
+    recent: census.excerpts.recent.map(clipEvent),
+    openItems: [
+      ...todoItems,
+      ...subagents
+        .filter((agent) => agent.status === "pending")
+        .map((agent) => ({ kind: "subagent", text: `${agent.name ?? agent.id} has not returned${agent.description ? `: ${agent.description}` : ""}` })),
+      ...(lastError
+        ? [{ kind: "tool-error", text: `${lastError.tool ?? "a tool"} failed at line ${lastError.line}: ${excerpt(lastError.text, OPEN_ITEM_CHARS)}` }]
+        : [])
+    ]
+  };
 
   return {
     agent: AGENT,
@@ -590,7 +847,8 @@ export async function readClaudeSession(transcriptPath, { snapshot, profileDir, 
     filesTouched,
     subagents,
     todoState: census.lastTodo ? { line: census.lastTodo.line, completed: todos.length - openTodos.length, open: openTodos.length } : null,
-    openItems: openTodos.map((todo) => ({ kind: "todo", text: excerpt(String(todo.content ?? ""), OPEN_ITEM_CHARS) })),
+    openItems: todoItems,
+    excerpts,
     resources,
     profileNotes: PROFILE_NOTES.map((note) => ({ ...note })),
     resourcesObservedAt,

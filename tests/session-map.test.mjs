@@ -110,6 +110,150 @@ test("the reader summarises the fixture session", async () => {
   assert.ok(summary.warnings.some((warning) => warning.includes("1 line")), summary.warnings.join("\n"));
 });
 
+const HANDOFF_SESSION_ID = "4b0c6f0e-0000-4000-8000-000000000004";
+const PLANTED_KEY = `sk-${"PLANTEDKEY0123456789abcdef"}`;
+const FINAL_STATE = "Final state: the loader is refactored; the tests are next.";
+
+// Writes a profile with one session of two compactions, an open to-do list, a sub-agent and 45
+// events after the newest compaction: user text, tool call, tool result and assistant text in
+// turn, with a meta, a sidechain and a thinking record among them that are not events of the
+// recent activity. `padding` characters are added to every user and assistant text.
+function writeHandoffSession(t, { padding = 0 } = {}) {
+  const profile = makeTempDir(t);
+  const projectDir = path.join(profile, "projects", "-handoff");
+  const sidecar = path.join(projectDir, HANDOFF_SESSION_ID);
+  const storedFile = path.join(sidecar, "tool-results", "toolu_k1.txt");
+  fs.mkdirSync(path.dirname(storedFile), { recursive: true });
+  fs.writeFileSync(storedFile, "the whole output\n", "utf8");
+  fs.mkdirSync(path.join(sidecar, "subagents"), { recursive: true });
+  const subagent = path.join(sidecar, "subagents", "agent-helper-0123456789abcdef.jsonl");
+  const subagentRecords = [
+    { type: "user", isSidechain: true, agentId: "0123456789abcdef", timestamp: "2026-11-01T09:30:00.000Z", message: { role: "user", content: "Find the loader callers." } },
+    { type: "assistant", isSidechain: true, agentId: "0123456789abcdef", timestamp: "2026-11-01T09:31:00.000Z", message: { role: "assistant", content: [{ type: "text", text: "The loader has one caller." }] } }
+  ];
+  fs.writeFileSync(subagent, `${subagentRecords.map((record) => JSON.stringify(record)).join("\n")}\n`, "utf8");
+
+  const pad = padding > 0 ? ` ${"x".repeat(padding)}` : "";
+  let minute = 0;
+  const at = () => new Date(Date.UTC(2026, 10, 1, 9, 0) + 60000 * minute++).toISOString();
+  const records = [];
+  const user = (content, extra = {}) => records.push({ type: "user", cwd: "/work/app", gitBranch: "main", timestamp: at(), ...extra, message: { role: "user", content } });
+  const assistant = (content, extra = {}) =>
+    records.push({ type: "assistant", cwd: "/work/app", timestamp: at(), ...extra, message: { role: "assistant", model: "fixture-model-2", content } });
+
+  user(`Please refactor the loader.${pad}`);
+  assistant([
+    { type: "thinking", thinking: "Plan the refactor." },
+    { type: "text", text: "Reading the loader." },
+    { type: "tool_use", id: "toolu_r0", name: "Read", input: { file_path: "/work/app/loader.js" } }
+  ]);
+  user([{ type: "tool_result", tool_use_id: "toolu_r0", content: "loader source" }]);
+  records.push({ type: "system", subtype: "compact_boundary", content: "Conversation compacted", timestamp: at() });
+  user("First summary: the loader was read.", { isCompactSummary: true });
+  assistant([
+    {
+      type: "tool_use",
+      id: "toolu_t1",
+      name: "TodoWrite",
+      input: {
+        todos: [
+          { content: "Read the loader", status: "completed" },
+          { content: "Write the loader tests", status: "pending" },
+          { content: "Document the loader", status: "in_progress" }
+        ]
+      }
+    }
+  ]);
+  user([{ type: "tool_result", tool_use_id: "toolu_t1", content: "Todos updated" }]);
+  assistant([{ type: "text", text: `Epoch two work.${pad}` }]);
+  records.push({ type: "system", subtype: "compact_boundary", content: "Conversation compacted", timestamp: at() });
+  user("Second summary: the tests were planned.", { isCompactSummary: true });
+
+  const eventLines = [];
+  for (let k = 0; k < 44; k += 1) {
+    switch (k % 4) {
+      case 0:
+        user(`Request ${k}${pad}`);
+        break;
+      case 1:
+        assistant([{ type: "tool_use", id: `toolu_k${k}`, name: "Bash", input: { command: `echo ${k}` } }]);
+        break;
+      case 2: {
+        const content = k === 2 ? `key ${PLANTED_KEY}\nOutput too large. Full output saved to: ${storedFile}` : `output ${k}${pad}`;
+        user([{ type: "tool_result", tool_use_id: `toolu_k${k - 1}`, content, is_error: k === 6 }]);
+        break;
+      }
+      default:
+        assistant([{ type: "text", text: `Answer ${k}${pad}` }]);
+        break;
+    }
+    eventLines.push(records.length);
+    if (k === 10) {
+      user("<local-command-caveat>Meta text.</local-command-caveat>", { isMeta: true });
+      assistant([{ type: "text", text: "Sidechain text." }], { isSidechain: true });
+      assistant([{ type: "thinking", thinking: "Thinking between events." }]);
+    }
+  }
+  assistant([{ type: "text", text: FINAL_STATE }]);
+  eventLines.push(records.length);
+
+  const transcript = path.join(projectDir, `${HANDOFF_SESSION_ID}.jsonl`);
+  fs.writeFileSync(transcript, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`, "utf8");
+  return { profile, transcript, subagent, storedFile, eventLines, records };
+}
+
+test("the reader gives the last request, current state, compactions newest first and the last 40 events", async (t) => {
+  const session = writeHandoffSession(t);
+
+  const summary = await readClaudeSession(session.transcript, { snapshot: snapshotOf(session.transcript), profileDir: session.profile, now: FIXED_NOW });
+  const { excerpts } = summary;
+
+  assert.ok(excerpts, "the summary has excerpts");
+  assert.equal(excerpts.currentState.text, FINAL_STATE);
+  assert.equal(excerpts.currentState.line, session.eventLines.at(-1));
+  assert.equal(excerpts.lastRequest.text, "Request 40");
+  assert.equal(excerpts.compactions.length, 2);
+  assert.ok(excerpts.compactions[0].line > excerpts.compactions[1].line);
+  assert.equal(excerpts.compactions[0].text, "Second summary: the tests were planned.");
+  assert.equal(excerpts.compactions[1].text, "First summary: the loader was read.");
+  assert.match(excerpts.compactions[0].time, /^2026-11-01T/);
+  assert.equal(excerpts.recent.length, 40);
+  assert.equal(excerpts.recent[0].line, session.eventLines[5]);
+  assert.equal(excerpts.recent[0].kind, "tool-call");
+  assert.equal(excerpts.recent[0].tool, "Bash");
+  assert.deepEqual(excerpts.recent[0].input, { command: "echo 5" });
+  assert.deepEqual(excerpts.recent.at(-1), { kind: "assistant", line: session.eventLines.at(-1), time: excerpts.recent.at(-1).time, text: FINAL_STATE, chars: FINAL_STATE.length });
+  for (let index = 1; index < excerpts.recent.length; index += 1) {
+    assert.ok(excerpts.recent[index].line >= excerpts.recent[index - 1].line);
+  }
+  assert.ok(excerpts.recent.every((event) => ["user", "assistant", "tool-call", "tool-result"].includes(event.kind)));
+  const failed = excerpts.recent.find((event) => event.kind === "tool-result" && event.isError);
+  assert.equal(failed.toolUseId, "toolu_k5");
+  assert.deepEqual(excerpts.openItems, [
+    { kind: "todo", text: "Write the loader tests" },
+    { kind: "todo", text: "Document the loader" }
+  ]);
+
+  const { readTranscriptEvents } = await import(pathToFileURL(SOURCE_FILE).href);
+  const kinds = [];
+  const { skipped } = await readTranscriptEvents(session.transcript, { onEvent: (event) => kinds.push(event) });
+  assert.deepEqual(skipped, { meta: 1, system: 2, sidechain: 1 });
+  assert.equal(kinds.filter((event) => event.kind === "compaction").length, 2);
+  assert.equal(kinds.filter((event) => event.kind === "thinking").length, 2);
+  const stored = kinds.find((event) => event.kind === "tool-result" && event.toolUseId === "toolu_k1");
+  assert.equal(stored.storedFile, session.storedFile);
+
+  // A result of one long word, such as base64 data, is scanned for the stored file in linear time.
+  const wide = path.join(makeTempDir(t), "wide.jsonl");
+  const word = `${"A".repeat(400000)}/tool-results/wide.txt`;
+  fs.writeFileSync(wide, `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_w", content: word }] } })}\n`, "utf8");
+  const started = performance.now();
+  const wideEvents = [];
+  await readTranscriptEvents(wide, { onEvent: (event) => wideEvents.push(event) });
+  assert.ok(performance.now() - started < 2000, `${Math.round(performance.now() - started)} ms`);
+  assert.equal(wideEvents[0].storedFile, word);
+});
+
 const LIST_ONLY = ["tool-results", "file-history", "session-env", "paste-cache", "shell-snapshots", "tasks", "teams", "session-data", "state", "sessions"];
 
 function isListOnly(target) {
