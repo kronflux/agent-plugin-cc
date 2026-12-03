@@ -45,6 +45,8 @@ const TARGET_KEYS = [
   "agentDisplayName",
   "agentVersion",
   "threadId",
+  "home",
+  "sessionFile",
   "method",
   "resumeCommand",
   "importId",

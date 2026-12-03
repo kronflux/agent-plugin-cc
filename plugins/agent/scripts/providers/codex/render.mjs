@@ -2,6 +2,7 @@
 
 import { delegationLines } from "../../lib/model-selection.mjs";
 import { sourceLabel } from "../../lib/settings.mjs";
+import { describeCodexHome } from "./home.mjs";
 
 export function renderSetupReport(report) {
   const lines = [
@@ -15,6 +16,7 @@ export function renderSetupReport(report) {
     `- codex: ${report.codex.detail}`,
     `- auth: ${report.auth.detail}`,
     ...(report.appServer ? [`- app server: ${report.appServer}`] : []),
+    ...(report.codexHome ? [`- codex home: ${describeCodexHome(report.codexHome)}`] : []),
     `- session runtime: ${report.sessionRuntime.label}`,
     `- review gate: ${report.reviewGateEnabled ? "enabled" : "disabled"}`,
     ...(report.writeSandbox ? [`- write sandbox: ${report.writeSandbox}${report.sources?.writeSandbox ? ` (${sourceLabel(report.sources.writeSandbox)})` : ""}`] : []),

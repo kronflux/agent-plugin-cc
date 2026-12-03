@@ -18,11 +18,13 @@ import {
   writeFileReplacing,
   writeTransferRecord
 } from "../claude-session-transfer.mjs";
-import { censusImportedThread, importExternalAgentSession, injectThreadPointer, threadExists } from "../runtime.mjs";
+import { censusImportedThread, importExternalAgentSession, injectThreadPointer, locateThread, nameThread } from "../runtime.mjs";
 
 export const usage = "transfer [--source <claude-jsonl>] [--json] [--no-map]";
 
 const METHOD = "native-import";
+const HOME_NOTE =
+  "The thread exists only in that Codex home: run the resume command where Codex uses it (its CODEX_HOME folder, or ~/.codex when that is unset). If your Codex uses another home, for example through a profile manager, store it with `/agent:codex-setup --codex-home <folder>` and transfer again.";
 const MAP_FILE = "SESSION-MAP.md";
 const MANIFEST_FILE = "manifest.json";
 // What Codex's session import keeps from a Claude Code transcript and what it leaves out.
@@ -65,19 +67,33 @@ function fidelityLine(manifest, census, { withMap }) {
 }
 
 export function renderTransferResult(result) {
-  const lines = [`Codex thread: ${result.threadId}`];
+  const lines = [
+    `Codex thread: ${result.threadId}`,
+    `Codex home: ${result.codexHome ?? "unknown"}`,
+    `Codex session file: ${result.rolloutPath ?? "unknown"}`
+  ];
   if (result.reused) {
     lines.push("This session was already transferred; the transcript has not changed.");
   } else if (result.earlierThreadId) {
     lines.push(`Earlier transfer of this session: ${result.earlierThreadId}`);
   }
   lines.push(`Resume in Codex: ${result.resumeCommand}`);
+  lines.push(HOME_NOTE);
   lines.push(result.mapPath ? `Session map: ${result.mapPath}` : "Session map: not written (--no-map)");
   lines.push(result.fidelity);
   for (const warning of result.warnings) {
     lines.push(`Warning: ${warning}`);
   }
   return `${lines.join("\n")}\n`;
+}
+
+// The name of the Codex thread: the session's title, or one that says where the thread came from.
+function threadName(summary, sessionId) {
+  if (summary.title) {
+    return summary.title;
+  }
+  const day = typeof summary.endedAt === "string" ? summary.endedAt.slice(0, 10) : null;
+  return `Claude Code session ${sessionId.slice(0, 8)}${day ? ` of ${day}` : ""}`;
 }
 
 function writeMapFiles(mapDir, manifest) {
@@ -109,6 +125,7 @@ export async function executeTransfer(cwd, options = {}) {
   let record = null;
   let reused = false;
   let imported = null;
+  let located = null;
   let census = null;
   let summary;
   let stagedCopyRemoved = false;
@@ -121,7 +138,10 @@ export async function executeTransfer(cwd, options = {}) {
       throw new Error(`The Claude session in ${sourcePath} holds no messages, summaries or tool calls, so there is nothing to transfer.`);
     }
     record = readTransferRecord(stateDir, sessionId);
-    reused = Boolean(record && record.sourceSha256 === snapshot.sha256 && (await threadExists(cwd, record.threadId)));
+    // The thread is looked up in the Codex home in use now, so a transfer made into another home
+    // is not reused.
+    located = record && record.sourceSha256 === snapshot.sha256 ? await locateThread(cwd, record.threadId) : null;
+    reused = Boolean(located);
     if (!reused) {
       imported = await importExternalAgentSession(cwd, { sourcePath: snapshot.path, contentSha256: snapshot.sha256 });
       census = await censusImportedThread(cwd, imported.threadId);
@@ -131,7 +151,9 @@ export async function executeTransfer(cwd, options = {}) {
   }
 
   const threadId = reused ? record.threadId : imported.threadId;
-  const warnings = [];
+  const codexHome = reused ? located.codexHome : imported.codexHome;
+  const rolloutPath = reused ? located.rolloutPath : imported.rolloutPath;
+  const warnings = [...(imported?.warnings ?? [])];
   if (!stagedCopyRemoved) {
     warnings.push(`The temporary copy of the transcript could not be removed: ${snapshot.path}`);
   }
@@ -140,6 +162,8 @@ export async function executeTransfer(cwd, options = {}) {
     agentDisplayName: "Codex",
     agentVersion: imported?.codexVersion ?? null,
     threadId,
+    home: codexHome,
+    sessionFile: rolloutPath,
     method: METHOD,
     resumeCommand: writeMap ? pointerResumeCommand(threadId, mapPath) : bareResumeCommand(threadId),
     importId: imported?.importId ?? null,
@@ -179,6 +203,16 @@ export async function executeTransfer(cwd, options = {}) {
     }
   }
 
+  // Codex 0.169.0 stores no name for an imported thread, so its list shows the first record of the
+  // transcript. The name is set here, after everything else that touches the thread.
+  if (imported) {
+    try {
+      await nameThread(cwd, threadId, threadName(summary, sessionId));
+    } catch (error) {
+      warnings.push(`The thread could not be named: ${errorMessage(error)}`);
+    }
+  }
+
   const manifest = build();
   if (writeMap) {
     writeMapFiles(mapDir, manifest);
@@ -198,6 +232,8 @@ export async function executeTransfer(cwd, options = {}) {
         ? [...new Set([record.threadId, ...(record.previousThreadIds ?? [])])].filter((id) => id !== threadId)
         : [],
     method: METHOD,
+    codexHome,
+    rolloutPath,
     importedAt: reused ? record.importedAt : new Date().toISOString(),
     mapDir: writeMap ? mapDir : (record?.mapDir ?? null),
     pointer,
@@ -206,6 +242,8 @@ export async function executeTransfer(cwd, options = {}) {
 
   const result = {
     threadId,
+    codexHome,
+    rolloutPath,
     reused,
     earlierThreadId,
     resumeCommand: target.resumeCommand,

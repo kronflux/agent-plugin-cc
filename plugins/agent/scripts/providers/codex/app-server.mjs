@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import readline from "node:readline";
 import { pluginManifestPath } from "../../lib/host.mjs";
 import { resolveCommand, terminateProcessTree } from "../../lib/process.mjs";
+import { codexEnv } from "./home.mjs";
 
 const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(pluginManifestPath(), "utf8"));
 
@@ -288,7 +289,8 @@ export class SpawnedCodexAppServerClient extends AppServerClientBase {
 
   /** Starts the app-server process and takes ownership of it, without the handshake. */
   startProcess() {
-    const env = this.options.env ?? process.env;
+    // Every app server of this plugin runs in the Codex home the user setting names, when one is set.
+    const env = codexEnv(this.options.env ?? process.env);
     const spawnPlan = resolveCommand("codex", ["app-server"], env);
     // `ownProcessGroup: true` (the background worker's driver passes it; off by default) makes the
     // app server lead its own process group on Linux, so the worker can signal its whole tree and

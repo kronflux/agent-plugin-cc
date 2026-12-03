@@ -164,7 +164,8 @@ export function readTransferRecord(stateDir, sessionId) {
 }
 
 /**
- * Writes the transfer record, schema 1. `sourcePath` is the real transcript path; `pointer` is
+ * Writes the transfer record, schema 1. `sourcePath` is the real transcript path; `codexHome` is
+ * the Codex home the thread exists in and `rolloutPath` its session file there; `pointer` is
  * "injected", "printed", "prompt-turn", "none" or null; `census` is the imported thread's message
  * count before any pointer, or null.
  */
@@ -177,6 +178,8 @@ export function writeTransferRecord(stateDir, record) {
     threadId: record.threadId,
     previousThreadIds: Array.isArray(record.previousThreadIds) ? record.previousThreadIds : [],
     method: record.method,
+    codexHome: record.codexHome ?? null,
+    rolloutPath: record.rolloutPath ?? null,
     importedAt: record.importedAt,
     mapDir: record.mapDir ?? null,
     pointer: record.pointer ?? null,

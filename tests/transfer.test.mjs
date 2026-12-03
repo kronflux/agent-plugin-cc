@@ -436,6 +436,8 @@ test("the transfer record round-trips and keeps the real source path", async (t)
     threadId: "thr_1",
     previousThreadIds: [],
     method: "native-import",
+    codexHome: path.join(stateDir, "codex-home"),
+    rolloutPath: path.join(stateDir, "codex-home", "sessions", "rollout-thr_1.jsonl"),
     importedAt: "2026-11-17T12:00:00.000Z",
     mapDir: path.join(stateDir, "transfers", "sess-record"),
     pointer: "injected",
@@ -593,9 +595,12 @@ test("transfer creates a thread, a session map and a truthful fidelity line", ()
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trimEnd().split(/\r?\n/);
   assert.equal(lines[0], "Codex thread: thr_1");
-  assert.equal(lines[1], "Resume in Codex: codex resume thr_1");
-  assert.match(lines[2], /^Session map: /);
-  assert.equal(lines[3], FIXTURE_FIDELITY);
+  assert.equal(lines[1], `Codex home: ${context.env.CODEX_HOME}`);
+  assert.match(lines[2], /^Codex session file: /);
+  assert.equal(lines[3], "Resume in Codex: codex resume thr_1");
+  assert.match(lines[4], /^The thread exists only in that Codex home/);
+  assert.match(lines[5], /^Session map: /);
+  assert.equal(lines[6], FIXTURE_FIDELITY);
   const files = mapFiles(result.stdout);
   assert.equal(path.basename(files.mapPath), "SESSION-MAP.md");
   assert.ok(files.mapPath.startsWith(path.join(context.pluginData, "state")), files.mapPath);
@@ -655,7 +660,11 @@ test("a repeat transfer of an unchanged session reuses the thread", () => {
   assert.equal(second.status, 0, second.stderr);
   const lines = second.stdout.trimEnd().split(/\r?\n/);
   assert.equal(lines[0], "Codex thread: thr_1");
-  assert.equal(lines[1], "This session was already transferred; the transcript has not changed.");
+  assert.equal(lines[1], `Codex home: ${context.env.CODEX_HOME}`);
+  const firstSessionFile = outputValue(first.stdout, "Codex session file: ");
+  assert.ok(fs.existsSync(firstSessionFile), firstSessionFile);
+  assert.equal(lines[2], `Codex session file: ${firstSessionFile}`);
+  assert.equal(lines[3], "This session was already transferred; the transcript has not changed.");
   assert.equal(fakeState(context.binDir).imports.length, 1);
   assert.equal(mapFiles(second.stdout).mapPath, mapFiles(first.stdout).mapPath);
 });
@@ -756,4 +765,125 @@ test("a transfer records the native import method", () => {
   const [workspace] = fs.readdirSync(stateRoot);
   const record = JSON.parse(fs.readFileSync(path.join(stateRoot, workspace, "transfers", `${FIXTURE_SESSION_ID}.json`), "utf8"));
   assert.equal(record.method, "native-import");
+});
+
+test("transfer names the Codex home and the session file it created, and names the thread", () => {
+  const context = setupFixtureTransfer();
+
+  const result = transfer(context);
+
+  assert.equal(result.status, 0, result.stderr);
+  const codexHome = context.env.CODEX_HOME;
+  assert.equal(outputValue(result.stdout, "Codex home: "), codexHome);
+  const sessionFile = outputValue(result.stdout, "Codex session file: ");
+  assert.ok(sessionFile.startsWith(path.join(codexHome, "sessions")), sessionFile);
+  assert.ok(fs.existsSync(sessionFile), sessionFile);
+  const files = mapFiles(result.stdout);
+  const manifest = files.manifest();
+  assert.equal(manifest.target.home, codexHome);
+  assert.equal(manifest.target.sessionFile, sessionFile);
+  const record = files.record();
+  assert.equal(record.codexHome, codexHome);
+  assert.equal(record.rolloutPath, sessionFile);
+  assert.ok(files.map().includes(codexHome), "the session map names the Codex home");
+  assert.ok(files.map().includes(sessionFile), "the session map names the session file");
+  const thread = fakeState(context.binDir).threads.find((candidate) => candidate.id === "thr_1");
+  assert.equal(thread.name, manifest.source.title ?? `Claude Code session ${FIXTURE_SESSION_ID.slice(0, 8)} of ${manifest.source.endedAt.slice(0, 10)}`);
+});
+
+test("a stored Codex home wins over CODEX_HOME for setup and for the transfer", () => {
+  const context = setupFixtureTransfer();
+  const other = path.join(context.home, "other-codex-home");
+  fs.mkdirSync(other, { recursive: true });
+
+  const stored = run("node", [SCRIPT, "setup", "--codex-home", other, "--json"], { cwd: context.repo, env: context.env });
+
+  assert.equal(stored.status, 0, stored.stderr);
+  const report = JSON.parse(stored.stdout);
+  assert.deepEqual(report.codexHome, { path: other, source: "setting" });
+  assert.ok(report.actionsTaken.some((action) => action.includes(other)), report.actionsTaken.join("\n"));
+  assert.ok(
+    report.actionsTaken.some((action) => /^Warning: .* holds neither a config\.toml nor a sessions folder/.test(action)),
+    "an empty folder is stored with a warning"
+  );
+
+  const result = transfer(context);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(outputValue(result.stdout, "Codex home: "), other);
+  const sessionFile = outputValue(result.stdout, "Codex session file: ");
+  assert.ok(sessionFile.startsWith(path.join(other, "sessions")), sessionFile);
+  assert.ok(fs.existsSync(path.join(other, "external_agent_session_imports.json")), "the import ledger is in the stored home");
+  assert.equal(fs.existsSync(path.join(context.env.CODEX_HOME, "sessions")), false, "nothing was written to the CODEX_HOME folder");
+
+  const cleared = run("node", [SCRIPT, "setup", "--codex-home", "default", "--json"], { cwd: context.repo, env: context.env });
+
+  assert.equal(cleared.status, 0, cleared.stderr);
+  assert.deepEqual(JSON.parse(cleared.stdout).codexHome, { path: context.env.CODEX_HOME, source: "environment" });
+});
+
+test("setup refuses a Codex home that is not an existing folder and stores nothing", () => {
+  const context = setupFixtureTransfer();
+  const missing = path.join(context.home, "no-such-codex-home");
+
+  const refused = run("node", [SCRIPT, "setup", "--codex-home", missing, "--json"], { cwd: context.repo, env: context.env });
+
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /is not an existing folder/);
+  const after = run("node", [SCRIPT, "setup", "--json"], { cwd: context.repo, env: context.env });
+  assert.equal(after.status, 0, after.stderr);
+  assert.equal(JSON.parse(after.stdout).codexHome.source, "environment");
+});
+
+test("a session transferred into one Codex home is imported again after the home changes", () => {
+  const context = setupFixtureTransfer();
+  const first = transfer(context);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(outputValue(first.stdout, "Codex home: "), context.env.CODEX_HOME);
+  const other = path.join(context.home, "other-codex-home");
+  fs.mkdirSync(other, { recursive: true });
+  const stored = run("node", [SCRIPT, "setup", "--codex-home", other, "--json"], { cwd: context.repo, env: context.env });
+  assert.equal(stored.status, 0, stored.stderr);
+
+  const second = transfer(context);
+
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(outputValue(second.stdout, "Codex thread: "), "thr_2");
+  assert.equal(outputValue(second.stdout, "Codex home: "), other);
+  assert.equal(outputValue(second.stdout, "Earlier transfer of this session: "), "thr_1");
+  assert.ok(outputValue(second.stdout, "Codex session file: ").startsWith(path.join(other, "sessions")));
+  assert.doesNotMatch(second.stdout, /already transferred/);
+});
+
+test("a recorded thread whose session file is gone is imported again", () => {
+  const context = setupFixtureTransfer();
+  const first = transfer(context);
+  assert.equal(first.status, 0, first.stderr);
+  fs.rmSync(outputValue(first.stdout, "Codex session file: "));
+
+  const second = transfer(context);
+
+  assert.equal(second.status, 0, second.stderr);
+  assert.doesNotMatch(second.stdout, /already transferred/);
+  assert.ok(fs.existsSync(outputValue(second.stdout, "Codex session file: ")));
+});
+
+test("a stored Codex home that no longer exists stops the transfer with a message that names the setting", () => {
+  const context = setupFixtureTransfer();
+  const other = path.join(context.home, "other-codex-home");
+  fs.mkdirSync(other, { recursive: true });
+  const stored = run("node", [SCRIPT, "setup", "--codex-home", other, "--json"], { cwd: context.repo, env: context.env });
+  assert.equal(stored.status, 0, stored.stderr);
+  fs.rmSync(other, { recursive: true, force: true });
+
+  const result = transfer(context);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /is not an existing folder/);
+  assert.match(result.stderr, /--codex-home default/);
+  assert.equal(fakeState(context.binDir).imports?.length ?? 0, 0);
+
+  const cleared = run("node", [SCRIPT, "setup", "--codex-home", "default", "--json"], { cwd: context.repo, env: context.env });
+  assert.equal(cleared.status, 0, cleared.stderr);
+  assert.equal(transfer(context).status, 0);
 });

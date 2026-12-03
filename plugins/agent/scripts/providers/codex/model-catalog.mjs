@@ -8,6 +8,7 @@ import process from "node:process";
 
 import { resolveCommand, terminateProcessTree } from "../../lib/process.mjs";
 import { SpawnedCodexAppServerClient } from "./app-server.mjs";
+import { codexEnv } from "./home.mjs";
 
 // The efforts Codex knows; an effort is checked against this list only when no catalog can be read.
 export const KNOWN_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -164,7 +165,9 @@ function parseDebugModels(stdout) {
  * later, also when the process ignores the stop.
  * @returns {Promise<{ ok: boolean, models: CatalogModel[], detail: string }>}
  */
-export function readDebugModels(cwd, { timeoutMs = catalogTimeoutMs(), env = process.env } = {}) {
+export function readDebugModels(cwd, { timeoutMs = catalogTimeoutMs(), env: callerEnv = process.env } = {}) {
+  // The catalog is read in the Codex home the plugin's other Codex processes use.
+  const env = codexEnv(callerEnv);
   return new Promise((resolve) => {
     const plan = resolveCommand("codex", ["debug", "models"], env);
     const timedOut = `codex debug models did not answer within ${Math.round(timeoutMs / 1000)} s.`;

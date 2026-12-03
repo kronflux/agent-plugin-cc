@@ -7,17 +7,13 @@ import process from "node:process";
 import { createRequire } from "node:module";
 
 import { getPluginDataDir, PLUGIN_DATA_ENV } from "./host.mjs";
+import { FALLBACK_STATE_ROOT_DIR, readableUserConfigFile, userConfigFile } from "./user-config-file.mjs";
 import { redactSecrets } from "./redact.mjs";
 import { readLiveSample } from "./live.mjs";
 import { confirmIdentity, groupHasMembers, readProcessIdentities, readProcessIdentity, stopTree } from "./process.mjs";
 import { StoreError, testDelay, testPoint, wallNow } from "./store.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
-// The temp directory is shared by all users on POSIX systems, so the fallback root is per user.
-const FALLBACK_STATE_ROOT_DIR = path.join(
-  os.tmpdir(),
-  typeof process.getuid === "function" ? `agent-plugin-${process.getuid()}` : "agent-plugin"
-);
 const LEGACY_STATE_FILE_NAME = "state.json";
 const CONFIG_FILE_NAME = "config.json";
 const JOBS_DIR_NAME = "jobs";
@@ -316,48 +312,11 @@ export function setConfig(cwd, key, value) {
 }
 
 // The settings that apply in every workspace, below each workspace's own config.
-const USER_CONFIG_FILE_NAME = "user-config.json";
 const USER_CONFIG_VERSION = 1;
 const USER_CONFIG_LOCK_RETRY_MS = 5000;
 // A lock file older than this was left by a process that ended inside its write.
 const USER_CONFIG_LOCK_STALE_MS = 30000;
 const warnedUserConfigFiles = new Set();
-
-// Claude Code keeps a plugin's data in <profile>/plugins/data/<plugin> and deletes that folder
-// when the plugin is uninstalled. User settings must outlive a reinstall, so for such a data
-// folder they live in <profile>/agent-plugin instead; `profileSettingsDir` is that folder, or null
-// for a data folder of any other shape.
-function profileSettingsDir(pluginDataDir) {
-  const dataRoot = path.dirname(pluginDataDir);
-  const pluginsDir = path.dirname(dataRoot);
-  if (path.basename(dataRoot) !== "data" || path.basename(pluginsDir) !== "plugins") {
-    return null;
-  }
-  return path.join(path.dirname(pluginsDir), "agent-plugin");
-}
-
-// The user config file inside the plugin data folder (or the fallback state root), where earlier
-// versions kept it.
-function dataUserConfigFile() {
-  return path.join(getPluginDataDir() || FALLBACK_STATE_ROOT_DIR, USER_CONFIG_FILE_NAME);
-}
-
-/**
- * The user config file: <profile>/agent-plugin/user-config.json for a plugin data folder inside
- * a Claude Code profile, else in the plugin data folder, else in the fallback state root.
- */
-export function userConfigFile() {
-  const pluginDataDir = getPluginDataDir();
-  const settingsDir = pluginDataDir ? profileSettingsDir(path.resolve(pluginDataDir)) : null;
-  return settingsDir ? path.join(settingsDir, USER_CONFIG_FILE_NAME) : dataUserConfigFile();
-}
-
-// The file to read the user config from: its place in the profile, or, while that does not exist,
-// the file an earlier version wrote into the plugin data folder.
-function readableUserConfigFile(file) {
-  const earlier = dataUserConfigFile();
-  return earlier !== file && !fs.existsSync(file) && fs.existsSync(earlier) ? earlier : file;
-}
 
 function defaultUserConfig() {
   return { version: USER_CONFIG_VERSION, models: {} };
@@ -2668,3 +2627,5 @@ export function leaderState(view, identityResult) {
   const verdict = confirmIdentity({ pid: row.leader_pid, startToken: row.leader_start_token }, identityResult);
   return verdict === "present" ? "alive" : verdict === "absent" ? "gone" : "unknown";
 }
+
+export { userConfigFile };

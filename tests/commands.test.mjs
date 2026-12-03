@@ -133,6 +133,8 @@ test("transfer, result, and cancel commands are exposed as deterministic runtime
   assert.match(transfer, /disable-model-invocation:\s*true/);
   assert.match(transfer, /codex-companion\.mjs" transfer "\$ARGUMENTS"/);
   assert.match(transfer, /codex resume <session-id>/);
+  assert.match(transfer, /`Codex home` path/);
+  assert.match(transfer, /`Codex session file` path/);
   assert.match(result, /disable-model-invocation:\s*true/);
   assert.match(result, /agent-companion\.mjs" result "\$ARGUMENTS"/);
   assert.match(cancel, /disable-model-invocation:\s*true/);
@@ -184,7 +186,7 @@ test("setup command can offer Codex install and still points users to codex logi
   const setup = read("commands/codex-setup.md");
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
 
-  assert.match(setup, /argument-hint:\s*'\[--scope project\|user\] \[--model <id\|family\|default\|configured>\] \[--effort <[a-z|]+>\] \[--write-sandbox workspace-write\|danger-full-access\] \[--enable-review-gate\|--disable-review-gate\]'/);
+  assert.match(setup, /argument-hint:\s*'\[--scope project\|user\] \[--model <id\|family\|default\|configured>\] \[--effort <[a-z|]+>\] \[--write-sandbox workspace-write\|danger-full-access\] \[--codex-home <folder\|default>\] \[--enable-review-gate\|--disable-review-gate\]'/);
   assert.match(setup, /AskUserQuestion/);
   assert.match(setup, /npm install -g @openai\/codex/);
   assert.match(setup, /codex-companion\.mjs" setup "--json \$ARGUMENTS"/);

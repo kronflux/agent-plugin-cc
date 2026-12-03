@@ -36,11 +36,11 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 import { readJsonFile } from "../../lib/fs.mjs";
 import { CodexAppServerClient, spawnAppServer } from "./app-server.mjs";
+import { codexEnv, describeCodexHome, resolveCodexHome } from "./home.mjs";
 import { binaryAvailable, stopHeldTree } from "../../lib/process.mjs";
 import { boundary } from "../../lib/store.mjs";
 
@@ -634,10 +634,6 @@ export async function withShortLivedAppServer(cwd, fn, { env = undefined } = {})
   }
 }
 
-function resolveCodexHome() {
-  return path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
-}
-
 function sourceContentSha256(sourcePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(sourcePath)).digest("hex");
 }
@@ -673,8 +669,8 @@ function ledgerTimeSeconds(value) {
  * hash differs is accepted only when Codex wrote it after this import started, because a live
  * Claude transcript keeps growing while it is imported.
  */
-function importedThreadIdFromLedger(sourcePath, { contentSha256, importStartedAtMs }) {
-  const ledgerPath = path.join(resolveCodexHome(), "external_agent_session_imports.json");
+function importedThreadIdFromLedger(sourcePath, { contentSha256, importStartedAtMs, codexHome }) {
+  const ledgerPath = path.join(codexHome, "external_agent_session_imports.json");
   if (!fs.existsSync(ledgerPath)) {
     return null;
   }
@@ -701,6 +697,42 @@ function importedThreadIdFromLedger(sourcePath, { contentSha256, importStartedAt
     })
     .at(-1);
   return match?.imported_thread_id ?? null;
+}
+
+// A path as Codex reports it, without the extended-length prefix a Windows drive or share path
+// can carry. Any other form, such as a volume path, is returned as Codex gave it.
+function comparableHomePath(value) {
+  const text = String(value);
+  if (text.startsWith("\\\\?\\UNC\\")) {
+    return `\\\\${text.slice(8)}`;
+  }
+  return /^\\\\\?\\[A-Za-z]:[\\/]/.test(text) ? text.slice(4) : text;
+}
+
+/**
+ * Reads the imported thread back from the same app server and returns the path of its session
+ * file, or null when Codex names none. Throws when Codex cannot read the thread or names a
+ * session file that does not exist, because `codex resume` would then not find the thread either.
+ */
+async function readImportedRollout(client, threadId, codexHome) {
+  let response;
+  try {
+    response = await client.request("thread/read", { threadId });
+  } catch (error) {
+    throw new Error(
+      `Codex imported the Claude session as thread ${threadId}, but could not read that thread back in ${codexHome}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
+  }
+  const reported = response?.thread?.path;
+  if (typeof reported !== "string" || !reported) {
+    return null;
+  }
+  const rolloutPath = comparableHomePath(reported);
+  if (!fs.existsSync(rolloutPath)) {
+    throw new Error(`Codex imported the Claude session as thread ${threadId}, but its session file ${rolloutPath} does not exist, so it cannot be resumed.`);
+  }
+  return rolloutPath;
 }
 
 function summarizeSessionImport(completion) {
@@ -910,12 +942,15 @@ export function ensureCodexAvailable(cwd) {
 }
 
 export function getCodexAvailability(cwd) {
-  const versionStatus = binaryAvailable("codex", ["--version"], { cwd });
+  // The checks run with the environment the plugin's Codex processes get, so a launcher that
+  // reads CODEX_HOME answers for the home in use.
+  const env = codexEnv();
+  const versionStatus = binaryAvailable("codex", ["--version"], { cwd, env });
   if (!versionStatus.available) {
     return versionStatus;
   }
 
-  const appServerStatus = binaryAvailable("codex", ["app-server", "--help"], { cwd });
+  const appServerStatus = binaryAvailable("codex", ["app-server", "--help"], { cwd, env });
   if (!appServerStatus.available) {
     return {
       available: false,
@@ -1005,8 +1040,11 @@ export async function importExternalAgentSession(cwd, options = {}) {
       throw error;
     }
     const outcome = summarizeSessionImport(completion);
+    // The app server names the home it runs in; that is the home the thread now exists in.
+    const reportedHome = client.serverInfo?.codexHome;
+    const codexHome = typeof reportedHome === "string" && reportedHome ? comparableHomePath(reportedHome) : resolveCodexHome().path;
     const threadId =
-      outcome.threadId ?? importedThreadIdFromLedger(options.sourcePath, { contentSha256, importStartedAtMs });
+      outcome.threadId ?? importedThreadIdFromLedger(options.sourcePath, { contentSha256, importStartedAtMs, codexHome });
     if (!threadId) {
       if (outcome.failures.length > 0) {
         throw new Error(`Codex could not import the Claude session:\n${outcome.failures.map((message) => `- ${message}`).join("\n")}`);
@@ -1016,9 +1054,17 @@ export async function importExternalAgentSession(cwd, options = {}) {
         `Codex reported that the Claude import completed, but did not record an imported thread.${stderr ? `\n${stderr}` : " Check the Codex app-server logs for the underlying import error."}`
       );
     }
+    const rolloutPath = await readImportedRollout(client, threadId, codexHome);
+    const warnings = [];
+    if (!rolloutPath) {
+      warnings.push(`Codex named no session file for the thread, so its place in ${codexHome} could not be checked.`);
+    }
     emitProgress(options.onProgress, `Claude session imported (${threadId}).`, "completed", { threadId });
     return {
       threadId,
+      codexHome,
+      rolloutPath,
+      warnings,
       importId: typeof completion?.importId === "string" ? completion.importId : null,
       codexVersion: /^codex-cli\s+(\S+)/.exec(availability.detail ?? "")?.[1] ?? null,
       stderr: cleanCodexStderr(client.stderr)
@@ -1042,6 +1088,37 @@ export async function threadExists(cwd, threadId) {
     } catch (error) {
       if (typeof error?.rpcCode === "number" && UNKNOWN_THREAD_ERROR.test(String(error.message))) {
         return false;
+      }
+      throw error;
+    }
+  });
+}
+
+/** Gives the thread `threadId` the user-facing name `name`. */
+export async function nameThread(cwd, threadId, name) {
+  await withAppServer(cwd, async (client) => {
+    await client.request("thread/name/set", { threadId, name });
+  });
+}
+
+/**
+ * Where Codex keeps the thread `threadId`: `{ codexHome, rolloutPath }`, with a null `rolloutPath`
+ * when Codex names no session file. Resolves to null when Codex does not know the thread in the
+ * home it runs in, or names a session file that no longer exists; any other error is thrown.
+ */
+export async function locateThread(cwd, threadId) {
+  return withAppServer(cwd, async (client) => {
+    const reportedHome = client.serverInfo?.codexHome;
+    const codexHome = typeof reportedHome === "string" && reportedHome ? comparableHomePath(reportedHome) : resolveCodexHome().path;
+    try {
+      const response = await client.request("thread/read", { threadId });
+      const reported = response?.thread?.path;
+      const rolloutPath = typeof reported === "string" && reported ? comparableHomePath(reported) : null;
+      // A thread whose session file is gone cannot be resumed, so it is not found.
+      return rolloutPath && !fs.existsSync(rolloutPath) ? null : { codexHome, rolloutPath };
+    } catch (error) {
+      if (typeof error?.rpcCode === "number" && UNKNOWN_THREAD_ERROR.test(String(error.message))) {
+        return null;
       }
       throw error;
     }
@@ -1335,7 +1412,7 @@ export function createCodexDriver(job = null, { env = process.env } = {}) {
       const options = { model: row.model ?? requestFields.model ?? null, effort: requestFields.effort ?? null, sandbox: requestFields.sandbox ?? undefined };
       // The user agent names the Codex version; when it does not, `codex --version` does.
       const version =
-        versionFromUserAgent(client.serverInfo?.userAgent) ?? versionFromUserAgent(binaryAvailable("codex", ["--version"], { cwd: row.cwd, env }).detail);
+        versionFromUserAgent(client.serverInfo?.userAgent) ?? versionFromUserAgent(binaryAvailable("codex", ["--version"], { cwd: row.cwd, env: codexEnv(env ?? process.env) }).detail);
       const cwd = requestFields.worktree?.path ?? row.cwd;
       // A thread that reports another model or effort than the one sent gets one warning, at the top
       // of the turn's answer: the worker writes that answer to the job log and stores it as the
@@ -1345,7 +1422,19 @@ export function createCodexDriver(job = null, { env = process.env } = {}) {
         selectionWarning = announceThreadSelection(response, sent, null);
       };
       if (row.thread_id) {
-        const response = await request("thread/resume", buildResumeParams(row.thread_id, cwd, options));
+        let response;
+        try {
+          response = await request("thread/resume", buildResumeParams(row.thread_id, cwd, options));
+        } catch (error) {
+          // A thread exists only in the Codex home it was created in.
+          if (typeof error?.rpcCode === "number" && UNKNOWN_THREAD_ERROR.test(String(error.message))) {
+            throw new Error(
+              `${error.message}. Codex does not know thread ${row.thread_id} in its home ${describeCodexHome(resolveCodexHome(env ?? process.env))}. If the Codex home changed since this job started, set the earlier one again with \`/agent:codex-setup --codex-home <folder>\` and continue the job then.`,
+              { cause: error }
+            );
+          }
+          throw error;
+        }
         threadId = response.thread?.id ?? row.thread_id;
         announce(response);
         return { threadId, turnInProgress: turnInProgressOf(response.thread), version };

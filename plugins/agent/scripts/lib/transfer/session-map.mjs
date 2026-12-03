@@ -66,8 +66,13 @@ function whatThisIs(manifest) {
 }
 
 function howToContinue(manifest) {
-  const { source } = manifest;
+  const { source, target } = manifest;
   const lines = [
+    ...(target.home
+      ? [
+          `- This thread is ${code(known(target.threadId))} in the ${target.agentDisplayName ?? "target"} home ${code(target.home)}; its session file is ${target.sessionFile ? code(target.sessionFile) : "unknown"}. It can be resumed only where ${target.agentDisplayName ?? "the target"} uses that home.`
+        ]
+      : []),
     `- Project folder: ${source.cwd ? code(source.cwd) : "unknown"}`,
     `- Git branch at the end of the session: ${source.gitBranch ? code(source.gitBranch) : "unknown"}; commit: ${source.gitCommit ? code(source.gitCommit) : "unknown"}`,
     `- Model: ${known(source.model)}; effort: ${known(source.effort)}; permission mode: ${known(source.permissionMode)}`,

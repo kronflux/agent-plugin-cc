@@ -193,6 +193,8 @@ const TARGET = Object.freeze({
   agentDisplayName: "Codex",
   agentVersion: "0.169.0",
   threadId: "thr_1",
+  home: "/home/me/.codex",
+  sessionFile: "/home/me/.codex/sessions/2026/11/02/rollout-thr_1.jsonl",
   method: "native-import",
   resumeCommand: "codex resume thr_1",
   importId: "import_1",
@@ -421,7 +423,7 @@ const MANIFEST_KEYS = {
     "lastRequest",
     "profileNotes"
   ],
-  target: ["agent", "agentDisplayName", "agentVersion", "threadId", "method", "resumeCommand", "importId", "staged", "stagedCopyRemoved", "pointerInjected"],
+  target: ["agent", "agentDisplayName", "agentVersion", "threadId", "home", "sessionFile", "method", "resumeCommand", "importId", "staged", "stagedCopyRemoved", "pointerInjected"],
   counts: ["userTurns", "assistantMessages", "toolCalls", "toolErrors", "thinkingBlocks", "compactions", "attachments", "images"],
   resource: ["kind", "path", "bytes", "sha256", "relatesTo", "readHint"],
   subagent: ["id", "name", "type", "description", "status", "transcriptPath"],

@@ -710,7 +710,13 @@ function handleMessage(message) {
         }
         state.capabilities = message.params.capabilities || null;
         saveState(state);
-        send({ id: message.id, result: { userAgent: USER_AGENT } });
+        send({
+          id: message.id,
+          result: {
+            userAgent: USER_AGENT,
+            codexHome: process.env.CODEX_HOME || path.join(process.env.HOME || process.env.USERPROFILE || os.tmpdir(), ".codex")
+          }
+        });
         break;
 
       case "initialized":
@@ -830,6 +836,9 @@ function handleMessage(message) {
         state.threadReads = [...(state.threadReads || []), message.params.threadId];
         const thread = ensureThread(state, message.params.threadId);
         saveState(state);
+        if (thread.home && thread.home !== path.dirname(importLedgerPath())) {
+          throw new Error("thread not loaded: " + message.params.threadId);
+        }
         send({ id: message.id, result: { thread: { ...buildThread(thread), path: thread.rolloutPath || null } } });
         break;
       }
@@ -937,6 +946,8 @@ function handleMessage(message) {
           thread.preview = messages.find((entry) => entry.role === "user")?.text || "";
           thread.visibleMessages = messages;
           thread.rolloutPath = writeImportRollout(thread.id, messages);
+          // A thread exists only in the Codex home it was imported into.
+          thread.home = path.dirname(importLedgerPath());
           state.lastExternalAgentImport = { sourcePath, threadId: thread.id, messages };
           record = {
             source_path: ledgerSourcePath(sourcePath),
