@@ -514,14 +514,14 @@ test("injectThreadPointer appends one item with the pointer text", async (t) => 
   const { importedThreadPointer } = await loadTransferModule();
   const fixture = inProcessFixture(t);
   const threadId = await importForTest(fixture, [{ type: "user", message: { role: "user", content: "Point me." } }]);
-  const mapPath = path.join(fixture.home, "SESSION-MAP.md");
+  const mapPath = path.join(fixture.home, "HANDOFF.md");
   const text = importedThreadPointer(mapPath);
 
   await withEnv(inProcessEnv(fixture), () => injectThreadPointer(fixture.repo, threadId, text));
 
   assert.equal(
     text,
-    `Context for continuing this imported Claude Code session is in ${mapPath}. Read it before acting. The conversation above holds only text, with tool calls and results as tagged text; the full tool activity is described in that file.`
+    `Context for continuing this imported Claude Code session is in ${mapPath}. Read it before acting. The conversation above holds only text, with tool calls and results as tagged text; that handoff describes the current state and the recent tool activity, and the conversation folder beside it holds the whole session with every tool call and result.`
   );
   const state = fakeState(fixture.binDir);
   assert.equal(state.lastThreadResume.threadId, threadId);
@@ -540,7 +540,7 @@ test("injectThreadPointer appends one item with the pointer text", async (t) => 
 
 test("the resume command forms", async () => {
   const { bareResumeCommand, pointerResumeCommand } = await loadTransferModule();
-  const mapPath = path.join(ROOT, "state", "transfers", "sess", "SESSION-MAP.md");
+  const mapPath = path.join(ROOT, "state", "transfers", "sess", "HANDOFF.md");
 
   assert.equal(bareResumeCommand("thr_7"), "codex resume thr_7");
   assert.equal(pointerResumeCommand("thr_7", mapPath), `codex resume thr_7 "Read ${mapPath} before acting."`);
@@ -549,7 +549,7 @@ test("the resume command forms", async () => {
 const FIXTURE = path.join(ROOT, "tests", "fixtures", "claude-session");
 const FIXTURE_SESSION_ID = "1b0c6f0e-0000-4000-8000-000000000001";
 const FIXTURE_FIDELITY =
-  "Codex thread contains 4 user and 4 assistant messages; tool calls and results appear in them only as tagged text. Not in the thread as structured records: 6 tool calls, 1 thinking blocks, 1 sub-agent transcripts. They are described in the session map.";
+  "Codex thread contains 4 user and 4 assistant messages; tool calls and results appear in them only as tagged text. Not in the thread as structured records: 6 tool calls, 1 thinking blocks, 1 sub-agent transcripts. They are described in the handoff.";
 
 // The fixture profile copied under a temporary CLAUDE_CONFIG_DIR, with its own plugin data folder.
 function setupFixtureTransfer(behavior) {
@@ -576,7 +576,7 @@ function outputValue(stdout, prefix) {
 }
 
 function mapFiles(stdout) {
-  const mapPath = outputValue(stdout, "Session map: ");
+  const mapPath = outputValue(stdout, "Handoff: ");
   const mapDir = path.dirname(mapPath);
   return {
     mapPath,
@@ -587,7 +587,7 @@ function mapFiles(stdout) {
   };
 }
 
-test("transfer creates a thread, a session map and a truthful fidelity line", () => {
+test("transfer creates a thread, a handoff, the conversation export and a truthful fidelity line", () => {
   const context = setupFixtureTransfer();
 
   const result = transfer(context);
@@ -599,17 +599,21 @@ test("transfer creates a thread, a session map and a truthful fidelity line", ()
   assert.match(lines[2], /^Codex session file: /);
   assert.equal(lines[3], "Resume in Codex: codex resume thr_1");
   assert.match(lines[4], /^The thread exists only in that Codex home/);
-  assert.match(lines[5], /^Session map: /);
+  assert.match(lines[5], /^Handoff: /);
   assert.equal(lines[6], FIXTURE_FIDELITY);
   const files = mapFiles(result.stdout);
-  assert.equal(path.basename(files.mapPath), "SESSION-MAP.md");
+  assert.equal(path.basename(files.mapPath), "HANDOFF.md");
   assert.ok(files.mapPath.startsWith(path.join(context.pluginData, "state")), files.mapPath);
   assert.equal(path.basename(files.mapDir), FIXTURE_SESSION_ID);
   assert.ok(fs.existsSync(files.mapPath));
   const manifest = files.manifest();
   assert.equal(manifest.target.threadId, "thr_1");
   assert.equal(manifest.source.transcriptPath, fs.realpathSync(context.source));
-  assert.match(files.map(), /^# Session map/);
+  assert.match(files.map(), /^# Session handoff/);
+  const exportIndex = path.join(files.mapDir, "conversation", "INDEX.md");
+  assert.ok(fs.existsSync(exportIndex), exportIndex);
+  assert.ok(fs.existsSync(path.join(files.mapDir, "conversation", "part-001.md")));
+  assert.ok(files.map().includes(exportIndex), "the handoff names the export index");
   assert.equal(fs.existsSync(path.join(context.home, ".claude")), false);
   const record = files.record();
   assert.equal(record.sourcePath, fs.realpathSync(context.source));
@@ -736,13 +740,13 @@ test("--no-map writes no map and points nowhere", () => {
   const result = transfer(context, ["--no-map"]);
 
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(outputValue(result.stdout, "Session map: "), "not written (--no-map)");
+  assert.equal(outputValue(result.stdout, "Handoff: "), "not written (--no-map)");
   assert.equal(outputValue(result.stdout, "Resume in Codex: "), "codex resume thr_1");
   assert.ok(
     result.stdout.includes("Codex thread contains 4 user and 4 assistant messages; tool calls and results appear in them only as tagged text. Not in the thread as structured records: 6 tool calls, 1 thinking blocks, 1 sub-agent transcripts.\n"),
     result.stdout
   );
-  assert.equal(result.stdout.includes("described in the session map"), false);
+  assert.equal(result.stdout.includes("described in the handoff"), false);
   assert.equal(fakeState(context.binDir).injections, undefined);
   const stateRoot = path.join(context.pluginData, "state");
   const transferEntries = fs.readdirSync(stateRoot).flatMap((workspace) => {
@@ -785,8 +789,8 @@ test("transfer names the Codex home and the session file it created, and names t
   const record = files.record();
   assert.equal(record.codexHome, codexHome);
   assert.equal(record.rolloutPath, sessionFile);
-  assert.ok(files.map().includes(codexHome), "the session map names the Codex home");
-  assert.ok(files.map().includes(sessionFile), "the session map names the session file");
+  assert.ok(files.map().includes(codexHome), "the handoff names the Codex home");
+  assert.ok(files.map().includes(sessionFile), "the handoff names the session file");
   const thread = fakeState(context.binDir).threads.find((candidate) => candidate.id === "thr_1");
   assert.equal(thread.name, manifest.source.title ?? `Claude Code session ${FIXTURE_SESSION_ID.slice(0, 8)} of ${manifest.source.endedAt.slice(0, 10)}`);
 });

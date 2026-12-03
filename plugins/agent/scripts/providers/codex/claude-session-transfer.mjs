@@ -8,7 +8,7 @@ import { homeProfileProjectsDir } from "../../lib/host.mjs";
 // Codex imports Claude sessions only from <home>/.claude/projects and does not read
 // CLAUDE_CONFIG_DIR. The transcript of a running session also keeps growing. Every transfer
 // therefore copies the transcript once into a new folder under <home>/.claude/projects and uses
-// that one copy for its hash, the import and the session map.
+// that one copy for its hash, the import, the handoff and the conversation export.
 const STAGING_DIR_PREFIX = ".agent-plugin-transfer-";
 const CHUNK_BYTES = 64 * 1024;
 
@@ -125,12 +125,12 @@ function checkedSessionId(sessionId) {
   return sessionId;
 }
 
-/** The folder that holds the transfer records and session maps of a workspace state folder. */
+/** The folder that holds the transfer records and handoff folders of a workspace state folder. */
 export function transfersDir(stateDir) {
   return path.join(stateDir, "transfers");
 }
 
-/** The fixed folder of the session map and manifest of one Claude session. */
+/** The fixed folder of the handoff, conversation export and manifest of one Claude session. */
 export function transferMapDir(stateDir, sessionId) {
   return path.join(transfersDir(stateDir), checkedSessionId(sessionId));
 }
@@ -189,9 +189,9 @@ export function writeTransferRecord(stateDir, record) {
   return value;
 }
 
-/** The message appended to an imported thread that names the session map. */
-export function importedThreadPointer(mapPath) {
-  return `Context for continuing this imported Claude Code session is in ${mapPath}. Read it before acting. The conversation above holds only text, with tool calls and results as tagged text; the full tool activity is described in that file.`;
+/** The message appended to an imported thread that names the handoff document. */
+export function importedThreadPointer(handoffPath) {
+  return `Context for continuing this imported Claude Code session is in ${handoffPath}. Read it before acting. The conversation above holds only text, with tool calls and results as tagged text; that handoff describes the current state and the recent tool activity, and the conversation folder beside it holds the whole session with every tool call and result.`;
 }
 
 /** The command that resumes `threadId` in Codex. */
@@ -199,7 +199,7 @@ export function bareResumeCommand(threadId) {
   return `codex resume ${threadId}`;
 }
 
-/** The command that resumes `threadId` with a first prompt naming the session map. */
-export function pointerResumeCommand(threadId, mapPath) {
-  return `codex resume ${threadId} "Read ${mapPath} before acting."`;
+/** The command that resumes `threadId` with a first prompt naming the handoff document. */
+export function pointerResumeCommand(threadId, handoffPath) {
+  return `codex resume ${threadId} "Read ${handoffPath} before acting."`;
 }

@@ -52,7 +52,9 @@ const TARGET_KEYS = [
   "importId",
   "staged",
   "stagedCopyRemoved",
-  "pointerInjected"
+  "pointerInjected",
+  // The plugin job that holds the target conversation, for a target seeded by a job; else null.
+  "jobId"
 ];
 const COUNT_KEYS = ["userTurns", "assistantMessages", "toolErrors", "thinkingBlocks", "compactions", "attachments", "images"];
 

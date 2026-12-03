@@ -179,7 +179,8 @@ function writeHandoffSession(t, { padding = 0 } = {}) {
         assistant([{ type: "tool_use", id: `toolu_k${k}`, name: "Bash", input: { command: `echo ${k}` } }]);
         break;
       case 2: {
-        const content = k === 2 ? `key ${PLANTED_KEY}\nOutput too large. Full output saved to: ${storedFile}` : `output ${k}${pad}`;
+        const content =
+          k === 2 ? `key ${PLANTED_KEY}\nOutput too large. Full output saved to: ${storedFile}` : k === 42 ? `output ${k} ${PLANTED_KEY}${pad}` : `output ${k}${pad}`;
         user([{ type: "tool_result", tool_use_id: `toolu_k${k - 1}`, content, is_error: k === 6 }]);
         break;
       }
@@ -416,25 +417,27 @@ const KINDS = [
 ];
 const SECTIONS = [
   "What this is",
-  "How to continue",
-  "What the thread does not contain",
-  "Files touched",
-  "Commands run",
-  "Sub-agents",
+  "Continue from here",
+  "Last user request",
+  "Current state",
   "Open items",
-  "Resource legend",
-  "Fidelity and warnings"
+  "Compaction summaries",
+  "Recent activity",
+  "Files, commands and sub-agents",
+  "How to read the previous session",
+  "Where the full record is",
+  "Fidelity"
 ];
 const MANIFEST_FILE = path.join(ROOT, "plugins", "agent", "scripts", "lib", "transfer", "manifest.mjs");
-const SESSION_MAP_FILE = path.join(ROOT, "plugins", "agent", "scripts", "lib", "transfer", "session-map.mjs");
+const HANDOFF_FILE = path.join(ROOT, "plugins", "agent", "scripts", "lib", "transfer", "handoff.mjs");
 
 async function loadNeutralModules() {
   const { buildManifest } = await import(pathToFileURL(MANIFEST_FILE).href);
-  const { renderSessionMap } = await import(pathToFileURL(SESSION_MAP_FILE).href);
-  return { buildManifest, renderSessionMap };
+  const { renderHandoff } = await import(pathToFileURL(HANDOFF_FILE).href);
+  return { buildManifest, renderHandoff };
 }
 
-// The map's level-2 sections by heading, in order.
+// The document's level-2 sections by heading, in order.
 function mapSections(markdown) {
   const sections = new Map();
   const parts = markdown.split(/^## /m).slice(1);
@@ -445,42 +448,63 @@ function mapSections(markdown) {
   return sections;
 }
 
-test("the map has the nine sections with their contents", async () => {
-  const { buildManifest, renderSessionMap } = await loadNeutralModules();
-  const manifest = buildManifest(await readFixture(), TARGET, { toolVersion: "2.0.0", now: FIXED_NOW });
-  const markdown = renderSessionMap(manifest);
+test("the handoff of the fixture session has the eleven sections with their contents", async () => {
+  const { buildManifest, renderHandoff } = await loadNeutralModules();
+  const summary = await readFixture();
+  const manifest = buildManifest(summary, TARGET, { toolVersion: "2.0.0", now: FIXED_NOW });
+  const exportIndex = { indexPath: "/state/transfers/s/conversation/INDEX.md", parts: ["/state/transfers/s/conversation/part-001.md"], events: 20 };
+  const markdown = renderHandoff(manifest, summary.excerpts, { exportIndex });
   const sections = mapSections(markdown);
 
+  assert.match(markdown, /^# Session handoff\n/);
   assert.deepEqual([...sections.keys()], SECTIONS);
-  const howTo = sections.get("How to continue");
-  assert.match(howTo, /\/work\/repo/);
-  assert.match(howTo, /main/);
-  assert.match(howTo, /a1b2c3d4e5f60718293a4b5c6d7e8f9012345678/);
-  assert.match(howTo, /fixture-model-1/);
-  assert.match(howTo, /default/);
-  assert.match(howTo, /line 25/);
-  assert.match(howTo, /Thanks, continue with the docs\./);
-  const missing = sections.get("What the thread does not contain");
-  for (const pattern of [/Bash: 2/, /Edit: 1/, /TodoWrite: 2/, /Task: 1/, /6 tool calls/, /1 thinking block/, /1 attachment/, /1 compaction/, /1 sub-agent/, /1 unparseable line/]) {
-    assert.match(missing, pattern);
+  const what = sections.get("What this is");
+  for (const pattern of [/Claude Code/, /Codex/, /\/work\/repo/, /main/, /a1b2c3d4e5f60718293a4b5c6d7e8f9012345678/, /fixture-model-1/, /native-import/, /thr_1/]) {
+    assert.match(what, pattern);
   }
-  assert.match(sections.get("Files touched"), /\/work\/repo\/src\/parse\.js.*1 change.*pre-edit copy: yes/);
-  const commands = sections.get("Commands run");
-  assert.match(commands, /line 4.*npm test -- parse/);
-  assert.match(commands, /line 21.*npm test/);
-  const subagents = sections.get("Sub-agents");
-  assert.match(subagents, /explorer/);
-  assert.match(subagents, /Explore/);
-  assert.match(subagents, /Explore the parser/);
-  assert.match(subagents, /returned/);
-  assert.ok(subagents.includes(path.join(FIXTURE, "projects", "-repo", SESSION_ID, "subagents", "agent-explorer-0123456789abcdef.jsonl")));
+  const resume = sections.get("Continue from here");
+  assert.match(resume, /You are continuing this session\. Pick up where it left off: check the current state and the open items below, then keep going\./);
+  assert.match(resume, /\/work\/repo/);
+  assert.match(sections.get("Last user request"), /line 25/);
+  assert.match(sections.get("Last user request"), /Thanks, continue with the docs\./);
+  assert.match(sections.get("Current state"), /line 26/);
+  assert.match(sections.get("Current state"), /Continuing with the docs\./);
   const openItems = sections.get("Open items");
   assert.match(openItems, /line 11/);
   assert.match(openItems, /1 completed, 2 open/);
   assert.match(openItems, /Add a regression test/);
   assert.match(openItems, /Update the parser docs/);
+  assert.match(sections.get("Compaction summaries"), /line 16.*\n[\s\S]*Summary of the conversation so far\./);
+  const recent = sections.get("Recent activity");
+  assert.match(recent, /Tool call Task/);
+  assert.match(recent, /Find every caller\./);
+  assert.match(recent, /Tool result for toolu_bash2 \(error\)/);
+  assert.match(recent, /2 failing/);
+  assert.doesNotMatch(recent, /Fixing the empty-input case/, "events before the newest compaction are not recent");
 
-  const legend = sections.get("Resource legend");
+  const files = sections.get("Files, commands and sub-agents");
+  assert.match(files, /\/work\/repo\/src\/parse\.js.*1 change.*pre-edit copy: yes/);
+  assert.match(files, /line 4.*npm test -- parse/);
+  assert.match(files, /line 21.*npm test/);
+  assert.match(files, /explorer/);
+  assert.match(files, /Explore the parser/);
+  assert.match(files, /returned/);
+  assert.ok(files.includes(path.join(FIXTURE, "projects", "-repo", SESSION_ID, "subagents", "agent-explorer-0123456789abcdef.jsonl")));
+
+  const reading = sections.get("How to read the previous session");
+  assert.match(reading, /\| Bash \| 2 \|.*\| run a shell command/);
+  assert.match(reading, /\| Edit \| 1 \|.*\| edit/);
+  assert.match(reading, /\| TodoWrite \| 2 \|/);
+  assert.match(reading, /\| Task \| 1 \|.*sub-agent/);
+  assert.doesNotMatch(reading, /\| Grep \|/, "only the tools the session used are mapped");
+  for (const kind of ["user", "assistant", "tool_use", "tool_result", "isCompactSummary", "isSidechain", "isMeta"]) {
+    assert.ok(reading.includes(kind), `the record kinds name ${kind}`);
+  }
+  assert.match(reading, /tool_use_id/);
+
+  const where = sections.get("Where the full record is");
+  assert.ok(where.includes(exportIndex.indexPath));
+  const legend = where;
   const present = new Set(manifest.resources.map((resource) => resource.kind));
   const entries = legend.split(/^- /m).slice(1);
   for (const kind of KINDS) {
@@ -504,16 +528,70 @@ test("the map has the nine sections with their contents", async () => {
   assert.match(sessionsNote, /do not read it/);
   assert.ok(!stateNote.includes(FIXTURE) && !sessionsNote.includes(FIXTURE));
 
-  const fidelity = sections.get("Fidelity and warnings");
+  const fidelity = sections.get("Fidelity");
   assert.match(fidelity, /2026-11-02T07:59:00\.000Z/);
   assert.match(fidelity, /2026-11-02T08:00:00\.000Z/);
   assert.match(fidelity, /user text/);
   assert.match(fidelity, /thinking/);
+  for (const pattern of [/Bash: 2/, /6 tool calls/, /1 thinking block/, /1 attachment/, /1 compaction/, /1 sub-agent/, /1 unparseable line/]) {
+    assert.match(fidelity, pattern);
+  }
   assert.match(fidelity, /1 line of the transcript could not be parsed/);
 });
 
-test("the map and manifest copy no private text", async (t) => {
-  const { buildManifest, renderSessionMap } = await loadNeutralModules();
+test("the handoff has the eleven sections in order and stays within its cap", async (t) => {
+  const { buildManifest, renderHandoff } = await loadNeutralModules();
+  const { writeConversationExport } = await import(pathToFileURL(EXPORT_FILE).href);
+  const session = writeHandoffSession(t, { padding: 16000 });
+  assert.ok(fs.statSync(session.transcript).size >= 500000, `${fs.statSync(session.transcript).size} bytes`);
+  const summary = await readClaudeSession(session.transcript, { snapshot: snapshotOf(session.transcript), profileDir: session.profile, now: FIXED_NOW });
+  const manifest = buildManifest(summary, TARGET, { toolVersion: "2.0.0", now: FIXED_NOW });
+  manifest.counts.toolCalls = { ...manifest.counts.toolCalls, mcp__github__create_issue: 1, Frobnicate: 2 };
+  const exportIndex = await writeConversationExport(session.transcript, path.join(makeTempDir(t), "conversation"), { subagents: summary.subagents });
+
+  const plain = renderHandoff(manifest, summary.excerpts, { exportIndex });
+  const plainSections = mapSections(plain);
+  assert.deepEqual([...plainSections.keys()], SECTIONS);
+  assert.equal((plainSections.get("Recent activity").match(/^### /gm) ?? []).length, 40);
+  assert.doesNotMatch(plain, /left out to keep this document within/);
+
+  // Twenty older summaries push the document past its cap.
+  const older = Array.from({ length: 20 }, (_, index) => ({ text: `Older summary ${index} ${"s".repeat(5000)}`, line: 2, time: null, chars: 5016 }));
+  const excerpts = { ...summary.excerpts, compactions: [...summary.excerpts.compactions, ...older] };
+  const markdown = renderHandoff(manifest, excerpts, { exportIndex });
+  const sections = mapSections(markdown);
+
+  assert.ok(markdown.length <= 120000, `${markdown.length} characters`);
+  assert.deepEqual([...sections.keys()], SECTIONS);
+  assert.match(sections.get("Current state"), new RegExp(FINAL_STATE.replace(/[.;]/g, "\\$&")));
+  const request = sections.get("Last user request");
+  assert.match(request, /Request 40/);
+  assert.match(request, /more characters left out/);
+  assert.ok(request.length < 4000 + 600, `${request.length} characters`);
+  const summaries = sections.get("Compaction summaries");
+  assert.ok(summaries.indexOf("Second summary") < summaries.indexOf("First summary"));
+  assert.match(summaries, /Older summary 19/);
+  assert.match(summaries, /more characters left out/);
+  const recent = sections.get("Recent activity");
+  assert.match(recent, /older events? left out to keep this document within 120,000 characters/);
+  assert.ok(recent.includes(`line ${session.eventLines.at(-1)}`), "the newest event is kept");
+  assert.doesNotMatch(recent, /"command": "echo 5"/, "the oldest event is dropped first");
+  assert.match(recent, /more characters left out/);
+  assert.equal(markdown.includes(PLANTED_KEY), false);
+  assert.ok(recent.includes("[redacted]"), "the planted key in a recent tool result is redacted");
+
+  const reading = sections.get("How to read the previous session");
+  assert.match(reading, /\| Read \| 1 \|.*\| view a file/);
+  assert.match(reading, /\| Bash \| 11 \|.*\| run a shell command/);
+  assert.match(reading, /\| mcp__github__create_issue \| 1 \|.*github/);
+  assert.match(reading, /\| Frobnicate \| 2 \|.*no mapping/);
+  const where = sections.get("Where the full record is");
+  assert.ok(where.includes(exportIndex.indexPath));
+  assert.ok(where.includes(session.transcript));
+});
+
+test("the manifest copies no private text and the handoff redacts secrets", async (t) => {
+  const { buildManifest, renderHandoff } = await loadNeutralModules();
   const profile = makeTempDir(t);
   const sessionId = "3b0c6f0e-0000-4000-8000-000000000003";
   const projectDir = path.join(profile, "projects", "-secret");
@@ -554,26 +632,24 @@ test("the map and manifest copy no private text", async (t) => {
   const manifest = buildManifest(summary, TARGET, { toolVersion: "2.0.0", now: FIXED_NOW });
   assert.ok(manifest.source.title.startsWith("Deploy with GITHUB_TOKEN=[redacted] and xxx"), manifest.source.title);
   assert.ok(manifest.source.title.length <= 200, `title of ${manifest.source.title.length} characters`);
-  const files = { manifest: JSON.stringify(manifest, null, 2), map: renderSessionMap(manifest) };
-
-  for (const [name, text] of Object.entries(files)) {
-    for (const marker of [
-      "USERTEXT-MARKER",
-      "THINKING-MARKER",
-      "ASSISTANT-MARKER",
-      "TOOLINPUT-MARKER",
-      "TOOLOUTPUT-MARKER",
-      "TOOLFILE-MARKER",
-      "TITLETAIL-MARKER"
-    ]) {
-      assert.equal(text.includes(marker), false, `${name} contains ${marker}`);
-    }
-    assert.ok(text.includes("LASTREQUEST-MARKER-DUNLIN"), name);
-    assert.equal(text.includes("abcd1234efgh"), false, name);
-    assert.equal(text.includes("titlesecret99"), false, name);
-    assert.ok(text.includes("GITHUB_TOKEN=[redacted]"), name);
-    assert.ok(text.includes("AWS_SECRET_ACCESS_KEY=[redacted]"), name);
+  const text = JSON.stringify(manifest, null, 2);
+  for (const marker of ["USERTEXT-MARKER", "THINKING-MARKER", "ASSISTANT-MARKER", "TOOLINPUT-MARKER", "TOOLOUTPUT-MARKER", "TOOLFILE-MARKER", "TITLETAIL-MARKER"]) {
+    assert.equal(text.includes(marker), false, `the manifest contains ${marker}`);
   }
+  assert.ok(text.includes("LASTREQUEST-MARKER-DUNLIN"));
+  assert.ok(text.includes("GITHUB_TOKEN=[redacted]"));
+  assert.ok(text.includes("AWS_SECRET_ACCESS_KEY=[redacted]"));
+
+  // The handoff carries conversation text by design; it holds no secret and never opens a stored
+  // tool-results file.
+  const handoff = renderHandoff(manifest, summary.excerpts, { exportIndex: null });
+  for (const value of [text, handoff]) {
+    assert.equal(value.includes("abcd1234efgh"), false);
+    assert.equal(value.includes("titlesecret99"), false);
+  }
+  assert.ok(handoff.includes("AWS_SECRET_ACCESS_KEY=[redacted]"));
+  assert.ok(handoff.includes("LASTREQUEST-MARKER-DUNLIN"));
+  assert.equal(handoff.includes("TOOLFILE-MARKER"), false);
 });
 
 const MANIFEST_KEYS = {
@@ -618,7 +694,7 @@ const MANIFEST_KEYS = {
     "lastRequest",
     "profileNotes"
   ],
-  target: ["agent", "agentDisplayName", "agentVersion", "threadId", "home", "sessionFile", "method", "resumeCommand", "importId", "staged", "stagedCopyRemoved", "pointerInjected"],
+  target: ["agent", "agentDisplayName", "agentVersion", "threadId", "home", "sessionFile", "method", "resumeCommand", "importId", "staged", "stagedCopyRemoved", "pointerInjected", "jobId"],
   counts: ["userTurns", "assistantMessages", "toolCalls", "toolErrors", "thinkingBlocks", "compactions", "attachments", "images"],
   resource: ["kind", "path", "bytes", "sha256", "relatesTo", "readHint"],
   subagent: ["id", "name", "type", "description", "status", "transcriptPath"],
@@ -666,7 +742,7 @@ test("the manifest has every v1 field", async () => {
 });
 
 test("the neutral transfer modules name no client", () => {
-  for (const file of [MANIFEST_FILE, SESSION_MAP_FILE]) {
+  for (const file of [MANIFEST_FILE]) {
     const source = fs.readFileSync(file, "utf8");
     assert.doesNotMatch(source, /claude|codex/i, file);
     const specifiers = [...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])([^"']+)\1/g)].map((match) => match[2]);

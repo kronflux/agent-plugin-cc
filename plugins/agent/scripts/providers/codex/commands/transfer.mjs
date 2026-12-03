@@ -4,8 +4,9 @@ import path from "node:path";
 import { outputCommandResult, parseCommandInput, resolveCommandCwd } from "../../../lib/companion-cli.mjs";
 import { claudeProfileDir, getTranscriptPath, pluginManifestPath } from "../../../lib/host.mjs";
 import { ensureStateDir, resolveStateDir } from "../../../lib/state.mjs";
+import { writeConversationExport } from "../../../lib/transfer/conversation-export.mjs";
+import { renderHandoff } from "../../../lib/transfer/handoff.mjs";
 import { buildManifest } from "../../../lib/transfer/manifest.mjs";
-import { renderSessionMap } from "../../../lib/transfer/session-map.mjs";
 import { readClaudeSession, resolveClaudeTranscript } from "../../../lib/transfer/sources/claude-code.mjs";
 import { resolveWorkspaceRoot } from "../../../lib/workspace.mjs";
 import {
@@ -25,7 +26,8 @@ export const usage = "transfer [--source <claude-jsonl>] [--json] [--no-map]";
 const METHOD = "native-import";
 const HOME_NOTE =
   "The thread exists only in that Codex home: run the resume command where Codex uses it (its CODEX_HOME folder, or ~/.codex when that is unset). If your Codex uses another home, for example through a profile manager, store it with `/agent:codex-setup --codex-home <folder>` and transfer again.";
-const MAP_FILE = "SESSION-MAP.md";
+const MAP_FILE = "HANDOFF.md";
+const EXPORT_DIR = "conversation";
 const MANIFEST_FILE = "manifest.json";
 // What Codex's session import keeps from a Claude Code transcript and what it leaves out.
 const IMPORTED = [
@@ -63,7 +65,7 @@ function fidelityLine(manifest, census, { withMap }) {
   const toolCalls = Object.values(manifest.counts.toolCalls).reduce((total, count) => total + count, 0);
   const subagentTranscripts = manifest.resources.filter((resource) => resource.kind === "subagent-transcript").length;
   const line = `Codex thread contains ${users} user and ${assistants} assistant messages; tool calls and results appear in them only as tagged text. Not in the thread as structured records: ${toolCalls} tool calls, ${manifest.counts.thinkingBlocks} thinking blocks, ${subagentTranscripts} sub-agent transcripts.`;
-  return withMap ? `${line} They are described in the session map.` : line;
+  return withMap ? `${line} They are described in the handoff.` : line;
 }
 
 export function renderTransferResult(result) {
@@ -79,7 +81,7 @@ export function renderTransferResult(result) {
   }
   lines.push(`Resume in Codex: ${result.resumeCommand}`);
   lines.push(HOME_NOTE);
-  lines.push(result.mapPath ? `Session map: ${result.mapPath}` : "Session map: not written (--no-map)");
+  lines.push(result.mapPath ? `Handoff: ${result.mapPath}` : "Handoff: not written (--no-map)");
   lines.push(result.fidelity);
   for (const warning of result.warnings) {
     lines.push(`Warning: ${warning}`);
@@ -96,16 +98,16 @@ function threadName(summary, sessionId) {
   return `Claude Code session ${sessionId.slice(0, 8)}${day ? ` of ${day}` : ""}`;
 }
 
-function writeMapFiles(mapDir, manifest) {
-  writeFileReplacing(path.join(mapDir, MAP_FILE), renderSessionMap(manifest));
+function writeMapFiles(mapDir, manifest, excerpts, exportIndex) {
+  writeFileReplacing(path.join(mapDir, MAP_FILE), renderHandoff(manifest, excerpts, { exportIndex }));
   writeFileReplacing(path.join(mapDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 /**
  * Transfers the Claude Code session to a Codex thread. The transcript is copied once; that copy is
  * hashed, imported and described. An unchanged session whose thread still exists reuses the
- * thread. Unless `noMap` is set, the session map and manifest are written to their fixed folder
- * before a pointer to the map is appended to a newly imported thread.
+ * thread. Unless `noMap` is set, the handoff, the conversation export and the manifest are written
+ * to their fixed folder before a pointer to the handoff is appended to a newly imported thread.
  */
 export async function executeTransfer(cwd, options = {}) {
   const writeMap = !options.noMap;
@@ -129,6 +131,8 @@ export async function executeTransfer(cwd, options = {}) {
   let census = null;
   let summary;
   let stagedCopyRemoved = false;
+  let exportIndex = null;
+  let exportWarning = null;
   try {
     summary = await readClaudeSession(sourcePath, { snapshot, profileDir });
     // Codex imports nothing from a transcript without messages and then reports no thread.
@@ -136,6 +140,15 @@ export async function executeTransfer(cwd, options = {}) {
     const toolCalls = Object.values(counts.toolCalls ?? {}).reduce((total, count) => total + count, 0);
     if ((counts.userTurns ?? 0) + (counts.assistantMessages ?? 0) + (counts.compactions ?? 0) + toolCalls === 0) {
       throw new Error(`The Claude session in ${sourcePath} holds no messages, summaries or tool calls, so there is nothing to transfer.`);
+    }
+    if (writeMap) {
+      // The export reads the snapshot, so its line numbers match the manifest's.
+      ensureStateDir(workspaceRoot);
+      try {
+        exportIndex = await writeConversationExport(snapshot.path, path.join(mapDir, EXPORT_DIR), { subagents: summary.subagents, sourcePath });
+      } catch (error) {
+        exportWarning = `The conversation export could not be written: ${errorMessage(error)}`;
+      }
     }
     record = readTransferRecord(stateDir, sessionId);
     // The thread is looked up in the Codex home in use now, so a transfer made into another home
@@ -154,6 +167,9 @@ export async function executeTransfer(cwd, options = {}) {
   const codexHome = reused ? located.codexHome : imported.codexHome;
   const rolloutPath = reused ? located.rolloutPath : imported.rolloutPath;
   const warnings = [...(imported?.warnings ?? [])];
+  if (exportWarning) {
+    warnings.push(exportWarning);
+  }
   if (!stagedCopyRemoved) {
     warnings.push(`The temporary copy of the transcript could not be removed: ${snapshot.path}`);
   }
@@ -178,7 +194,7 @@ export async function executeTransfer(cwd, options = {}) {
 
   if (writeMap) {
     ensureStateDir(workspaceRoot);
-    writeMapFiles(mapDir, build());
+    writeMapFiles(mapDir, build(), summary.excerpts, exportIndex);
   }
 
   let pointer;
@@ -215,7 +231,7 @@ export async function executeTransfer(cwd, options = {}) {
 
   const manifest = build();
   if (writeMap) {
-    writeMapFiles(mapDir, manifest);
+    writeMapFiles(mapDir, manifest, summary.excerpts, exportIndex);
   }
 
   const earlierThreadId = !reused && record ? record.threadId : null;

@@ -174,9 +174,10 @@ function partForLine(parts, line) {
  * Each event is a level-3 heading with its kind, time and transcript line, then its text; parts
  * hold at most `partChars` characters and are cut only between events; tool results are cut to
  * `resultChars`. Every text is redacted. Files of an earlier export in `folder` are replaced.
+ * `sourcePath` is the transcript path the index names, when `transcriptPath` is a copy of it.
  * Returns the part paths, the index path and the number of events in the main conversation.
  */
-export async function writeConversationExport(transcriptPath, folder, { subagents = [], partChars = 100000, resultChars = 20000 } = {}) {
+export async function writeConversationExport(transcriptPath, folder, { subagents = [], partChars = 100000, resultChars = 20000, sourcePath = transcriptPath } = {}) {
   fs.mkdirSync(folder, { recursive: true });
   clearOldExport(folder);
   const limits = { textChars: Math.max(200, partChars - PART_HEADER_CHARS - EVENT_FRAME_CHARS), resultChars };
@@ -206,7 +207,7 @@ export async function writeConversationExport(transcriptPath, folder, { subagent
   const index = [
     "# Conversation export",
     "",
-    `The whole main conversation of the session, in order, from the transcript ${transcriptPath}. Each event is a level-3 heading with its kind, time and transcript line, then its text in a fenced block. Every text has secrets redacted. A tool result longer than ${resultChars} characters, or any text too long for one part, is cut with a note naming the transcript line that holds all of it.`,
+    `The whole main conversation of the session, in order, from the transcript ${sourcePath}. Each event is a level-3 heading with its kind, time and transcript line, then its text in a fenced block. Every text has secrets redacted. A tool result longer than ${resultChars} characters, or any text too long for one part, is cut with a note naming the transcript line that holds all of it.`,
     "",
     "## Parts",
     ""
