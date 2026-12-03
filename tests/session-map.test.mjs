@@ -254,6 +254,57 @@ test("the reader gives the last request, current state, compactions newest first
   assert.equal(wideEvents[0].storedFile, word);
 });
 
+const EXPORT_FILE = path.join(ROOT, "plugins", "agent", "scripts", "lib", "transfer", "conversation-export.mjs");
+
+test("the export holds every event in order with its line, in parts within the limit, with secrets redacted", async (t) => {
+  const session = writeHandoffSession(t);
+  const folder = path.join(makeTempDir(t), "conversation");
+  const { writeConversationExport } = await import(pathToFileURL(EXPORT_FILE).href);
+  const subagents = [{ id: "helper-0123456789abcdef", name: "helper", description: "Find the loader callers", transcriptPath: session.subagent }];
+
+  const result = await writeConversationExport(session.transcript, folder, { subagents, partChars: 2000 });
+
+  assert.ok(result.parts.length > 1, `${result.parts.length} parts`);
+  assert.equal(result.indexPath, path.join(folder, "INDEX.md"));
+  const parts = result.parts.map((part) => fs.readFileSync(part, "utf8"));
+  for (const [index, text] of parts.entries()) {
+    assert.ok(text.length <= 2000, `part ${index + 1} has ${text.length} characters`);
+  }
+  const index = fs.readFileSync(result.indexPath, "utf8");
+  for (const part of result.parts) {
+    assert.ok(index.includes(path.basename(part)), `the index lists ${path.basename(part)}`);
+  }
+  assert.equal((index.match(/^- Compaction \d+ at line \d+/gm) ?? []).length, 2, index);
+  assert.match(index, /Second summary: the tests were planned\./);
+  assert.match(index, /1 meta record/);
+  const subagentFile = path.join(folder, "subagents", "helper-0123456789abcdef.md");
+  assert.ok(index.includes("subagents/helper-0123456789abcdef.md"), index);
+  assert.match(fs.readFileSync(subagentFile, "utf8"), /The loader has one caller\./);
+
+  const joined = parts.join("\n");
+  const lines = [...joined.matchAll(/^### .*, line (\d+)$/gm)].map((match) => Number(match[1]));
+  assert.equal(lines.length, result.events);
+  for (let position = 1; position < lines.length; position += 1) {
+    assert.ok(lines[position] >= lines[position - 1], `line ${lines[position]} after ${lines[position - 1]}`);
+  }
+  const expected = session.records
+    .map((record, position) => ({ record, line: position + 1 }))
+    .filter(({ record }) => (record.type === "user" || record.type === "assistant") && !record.isMeta && !record.isSidechain)
+    .map(({ line }) => line);
+  assert.deepEqual([...new Set(lines)], expected);
+  assert.match(joined, /Request 40/);
+  assert.match(joined, /"command": "echo 5"/);
+  assert.match(joined, /Thinking between events\./);
+  assert.ok(joined.includes(session.storedFile), "the export names the stored tool-result file");
+  assert.equal(joined.includes(PLANTED_KEY), false);
+  assert.ok(joined.includes("[redacted]"));
+
+  fs.writeFileSync(path.join(folder, "part-099.md"), "a part of an older export", "utf8");
+  const again = await writeConversationExport(session.transcript, folder, { subagents });
+  assert.equal(again.parts.length, 1);
+  assert.equal(fs.existsSync(path.join(folder, "part-099.md")), false);
+});
+
 const LIST_ONLY = ["tool-results", "file-history", "session-env", "paste-cache", "shell-snapshots", "tasks", "teams", "session-data", "state", "sessions"];
 
 function isListOnly(target) {
