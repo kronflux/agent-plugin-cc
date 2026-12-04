@@ -165,10 +165,15 @@ async function runSeedJob(cwd, { runCwd, prompt, label, addDirs, model, effort, 
   } finally {
     store.close();
   }
+  // The job log is not streamed: the report prints Antigravity's reading once, and a streamed log
+  // would print it a second time in the command output.
+  if (!json) {
+    process.stderr.write(`Seeding the Antigravity conversation with job ${jobId}.\n`);
+  }
   const waited = await waitForJob(stateDir, jobId, {
     until: "end",
     timeoutMs: readAgyTurnTimeoutMs() + 60000,
-    onLog: json ? null : (text) => process.stderr.write(sanitizeAgentText(text)),
+    onLog: null,
     deliver: true
   });
   if (waited.timedOut || !waited.view) {
@@ -182,7 +187,9 @@ async function runSeedJob(cwd, { runCwd, prompt, label, addDirs, model, effort, 
 function seededConversation({ jobId, view }) {
   const failed = (reason) => new Error(`The Antigravity seed turn, job ${jobId}, ${reason}. No transfer was recorded.`);
   if (view.state !== "completed") {
-    throw failed(`ended ${view.state}: ${view.row.error || "no error was recorded"}`);
+    const answer = sanitizeAgentText(String(view.row.result_text ?? "")).trim();
+    const detail = answer ? `; Antigravity answered: ${answer.length > 2000 ? `${answer.slice(0, 2000)}…` : answer}` : "";
+    throw failed(`ended ${view.state}: ${view.row.error || "no error was recorded"}${detail}`);
   }
   const conversationId = view.row.thread_id ?? null;
   if (!conversationId) {
