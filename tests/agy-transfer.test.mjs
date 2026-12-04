@@ -137,7 +137,9 @@ test("agy transfer seeds one read-only Antigravity conversation with the handoff
 
   assert.equal(result.status, 0, result.stderr);
   const stateDir = stateDirOf(ctx);
-  const transferDir = path.join(stateDir, "transfers", SESSION_ID);
+  // Its own folder, not the Codex transfer's, so a Codex thread's handoff is never rewritten.
+  const transferDir = path.join(stateDir, "transfers", "agy", SESSION_ID);
+  assert.equal(fs.existsSync(path.join(stateDir, "transfers", SESSION_ID)), false);
   const agyHome = path.join(ctx.home, ".gemini", "antigravity-cli");
   const record = JSON.parse(fs.readFileSync(agyRecordPath(ctx), "utf8"));
   const jobId = record.jobId;
@@ -147,7 +149,7 @@ test("agy transfer seeds one read-only Antigravity conversation with the handoff
     "Antigravity conversation: conv-1",
     `Antigravity folder: ${agyHome}`,
     `Conversation file: ${conversationFile(ctx, "conv-1")}`,
-    `Resume in Antigravity: agy --conversation conv-1 --add-dir "${transferDir}"`,
+    `Resume in Antigravity: agy --conversation conv-1 --add-dir "${transferDir}" --add-dir "${fs.realpathSync(ctx.projectDir)}"`,
     "The conversation exists only in this Antigravity data folder, so run the resume command from that same Windows account.",
     `Plugin job: ${jobId} (continue it here with /agent:resume ${jobId})`,
     `Handoff: ${path.join(transferDir, "HANDOFF.md")}`
@@ -252,6 +254,7 @@ for (const [name, behavior, options, error] of [
     assert.ok(row, result.stderr);
     assert.ok(result.stderr.includes(row.id), result.stderr);
     assert.match(result.stderr, error);
+    assert.ok(result.stderr.includes(`/agent:result ${row.id}`), result.stderr);
     assert.equal(fs.existsSync(agyRecordPath(ctx)), false);
     assert.equal(readFakeAgyState(ctx.binDir).runs.length, 1);
   });

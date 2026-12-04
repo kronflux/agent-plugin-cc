@@ -441,6 +441,7 @@ test("the transfer record round-trips and keeps the real source path", async (t)
     importedAt: "2026-11-17T12:00:00.000Z",
     mapDir: path.join(stateDir, "transfers", "sess-record"),
     pointer: "injected",
+    pointerFile: "HANDOFF.md",
     census: { userMessages: 2, assistantMessages: 3 }
   };
 
@@ -890,4 +891,28 @@ test("a stored Codex home that no longer exists stops the transfer with a messag
   const cleared = run("node", [SCRIPT, "setup", "--codex-home", "default", "--json"], { cwd: context.repo, env: context.env });
   assert.equal(cleared.status, 0, cleared.stderr);
   assert.equal(transfer(context).status, 0);
+});
+
+test("a reused thread whose pointer names an older document gets a pointer to the handoff", () => {
+  const context = setupFixtureTransfer();
+  const first = transfer(context);
+  assert.equal(first.status, 0, first.stderr);
+  const files = mapFiles(first.stdout);
+  // A record written before the pointer file was kept, as by a version that wrote SESSION-MAP.md.
+  const record = files.record();
+  delete record.pointerFile;
+  fs.writeFileSync(`${files.mapDir}.json`, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+
+  const second = transfer(context);
+
+  assert.equal(second.status, 0, second.stderr);
+  assert.ok(second.stdout.includes("already transferred"), second.stdout);
+  const injections = fakeState(context.binDir).injections;
+  assert.equal(injections.length, 2);
+  assert.equal(injections[1].namedPath, files.mapPath);
+  assert.equal(files.record().pointerFile, "HANDOFF.md");
+
+  const third = transfer(context);
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(fakeState(context.binDir).injections.length, 2);
 });

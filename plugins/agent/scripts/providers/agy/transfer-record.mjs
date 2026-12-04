@@ -27,6 +27,14 @@ export function agyConversationFile(id) {
   return path.join(agyHome(), "conversations", `${id}.db`);
 }
 
+/**
+ * The folder of the session's Antigravity handoff and conversation export. It is not the Codex
+ * transfer's folder, so an Antigravity transfer never rewrites the handoff a Codex thread names.
+ */
+export function agyTransferDir(stateDir, sessionId) {
+  return path.join(transfersDir(stateDir), "agy", checkedSessionId(sessionId));
+}
+
 function agyRecordPath(stateDir, sessionId) {
   return path.join(transfersDir(stateDir), "agy", `${checkedSessionId(sessionId)}.json`);
 }

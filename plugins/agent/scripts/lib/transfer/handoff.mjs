@@ -92,8 +92,10 @@ const RECORD_GUIDES = {
   ]
 };
 
+// Inline code for a value; every value is redacted, because paths, names and ids can hold a
+// credential.
 function code(text) {
-  const value = String(text ?? "");
+  const value = redactSecrets(String(text ?? ""));
   const longestRun = Math.max(0, ...[...value.matchAll(/`+/g)].map((match) => match[0].length));
   const fence = "`".repeat(longestRun + 1);
   const pad = value.startsWith("`") || value.endsWith("`") ? " " : "";
@@ -310,7 +312,7 @@ function filesCommandsSubagents(manifest) {
     lines.push(
       ...manifest.subagents.map(
         (agent) =>
-          `- ${agent.name ? code(agent.name) : code(agent.id)}; type: ${known(agent.type)}; description: ${known(agent.description)}; status: ${known(agent.status)}; transcript: ${code(agent.transcriptPath)}`
+          `- ${agent.name ? code(agent.name) : code(agent.id)}; type: ${known(agent.type)}; description: ${known(redactSecrets(agent.description ?? ""))}; status: ${known(agent.status)}; transcript: ${code(agent.transcriptPath)}`
       )
     );
   }
@@ -453,12 +455,13 @@ export function renderHandoff(manifest, excerpts, { exportIndex = null } = {}) {
     section("Current state", currentState(excerpts)),
     section("Open items", openItems(manifest, excerpts))
   ].join("\n");
-  const tail = [
-    section("Files, commands and sub-agents", filesCommandsSubagents(manifest)),
+  let filesSection = section("Files, commands and sub-agents", filesCommandsSubagents(manifest));
+  const rest = [
     section("How to read the previous session", howToRead(manifest)),
     section("Where the full record is", whereTheRecordIs(manifest, exportIndex)),
     section("Fidelity", fidelity(manifest))
   ].join("\n");
+  let tail = [filesSection, rest].join("\n");
   const summaryBlocks = (excerpts?.compactions ?? []).map(compactionBlock);
   const eventBlocks = (excerpts?.recent ?? []).map(eventBlock);
   const assemble = (droppedSummaries, droppedEvents) =>
@@ -469,19 +472,33 @@ export function renderHandoff(manifest, excerpts, { exportIndex = null } = {}) {
       tail
     ].join("\n");
 
-  let droppedEvents = 0;
-  let droppedSummaries = 0;
+  // The fewest blocks to leave out so the document fits, found by halving, because the length
+  // falls as more are left out and a session can hold hundreds of summaries.
+  const fewest = (count, length) => {
+    let low = 0;
+    let high = count;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (length(middle) <= DOCUMENT_CHARS) {
+        high = middle;
+      } else {
+        low = middle + 1;
+      }
+    }
+    return low;
+  };
+  const droppedEvents = fewest(eventBlocks.length, (count) => assemble(0, count).length);
+  const droppedSummaries = fewest(summaryBlocks.length, (count) => assemble(count, droppedEvents).length);
   let text = assemble(droppedSummaries, droppedEvents);
-  while (text.length > DOCUMENT_CHARS && droppedEvents < eventBlocks.length) {
-    droppedEvents += 1;
+  // The lists of files, commands and sub-agents have no budget of their own; a session with very
+  // many of them has that section cut, so the sections after it, which name where the full record
+  // is, are kept.
+  if (text.length > DOCUMENT_CHARS) {
+    const cut = "\n\n[The rest of this section was left out to keep this document within 120,000 characters; the manifest lists every file, command and sub-agent.]\n";
+    filesSection = filesSection.slice(0, Math.max(0, filesSection.length - (text.length - DOCUMENT_CHARS) - cut.length)) + cut;
+    tail = [filesSection, rest].join("\n");
     text = assemble(droppedSummaries, droppedEvents);
   }
-  while (text.length > DOCUMENT_CHARS && droppedSummaries < summaryBlocks.length) {
-    droppedSummaries += 1;
-    text = assemble(droppedSummaries, droppedEvents);
-  }
-  // The lists of files, commands and resources have no budget of their own; a session with very
-  // many of them is cut here so the cap still holds.
   if (text.length > DOCUMENT_CHARS) {
     const note = "\n\n[The rest of this document was left out to keep it within 120,000 characters; the conversation export and the manifest hold it.]\n";
     text = text.slice(0, DOCUMENT_CHARS - note.length) + note;

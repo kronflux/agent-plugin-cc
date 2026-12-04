@@ -207,7 +207,7 @@ export async function writeConversationExport(transcriptPath, folder, { subagent
   const index = [
     "# Conversation export",
     "",
-    `The whole main conversation of the session, in order, from the transcript ${sourcePath}. Each event is a level-3 heading with its kind, time and transcript line, then its text in a fenced block. Every text has secrets redacted. A tool result longer than ${resultChars} characters, or any text too long for one part, is cut with a note naming the transcript line that holds all of it.`,
+    `The whole main conversation of the session, in order, from the transcript ${redactSecrets(String(sourcePath))}. Each event is a level-3 heading with its kind, time and transcript line, then its text in a fenced block. Every text has secrets redacted. A tool result longer than ${resultChars} characters, or any text too long for one part, is cut with a note naming the transcript line that holds all of it.`,
     "",
     "## Parts",
     ""

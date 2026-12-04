@@ -261,7 +261,7 @@ The output names the Codex thread, the Codex home it was created in, its session
 
 ### `/agent:agy-transfer`
 
-Creates an Antigravity conversation that already holds the current Claude Code session's handoff, and prints its id and an `agy --conversation <id> --add-dir "<transfer folder>"` command that continues it.
+Creates an Antigravity conversation that already holds the current Claude Code session's handoff, and prints its id and an `agy --conversation <id> --add-dir "<transfer folder>" --add-dir "<transcript folder>"` command that continues it.
 
 Use it when you want to carry on a Claude Code conversation in Antigravity with the agent already knowing what was being done, what changed, and what is next.
 
@@ -273,11 +273,11 @@ Examples:
 /agent:agy-transfer --model <id> --effort medium
 ```
 
-Antigravity has no way to import a conversation, and the plugin does not write Antigravity's own conversation files. The transfer therefore seeds a new conversation instead: the source transcript is found as for `/agent:codex-transfer`, copied once, and described in the handoff, `HANDOFF.md`, and the conversation export, `conversation/`, in `transfers/<claude-session-id>/` of the plugin's state folder for the repository. Then one read-only Antigravity job, labelled `transfer-<first 8 characters of the session id>`, runs in the folder the session ran in (or the current folder when that one is gone). Its prompt asks Antigravity to read the handoff and change nothing, followed by the whole handoff text, and the transfer folder and the transcript's folder are its extra read folders. This spends one Antigravity turn of your quota. `--model` and `--effort` choose the model of that turn as for `/agent:agy-delegate`.
+Antigravity has no way to import a conversation, and the plugin does not write Antigravity's own conversation files. The transfer therefore seeds a new conversation instead: the source transcript is found as for `/agent:codex-transfer`, copied once, and described in the handoff, `HANDOFF.md`, and the conversation export, `conversation/`, in `transfers/agy/<claude-session-id>/` of the plugin's state folder for the repository. This folder is not the one `/agent:codex-transfer` writes, so an Antigravity transfer never changes the handoff a Codex thread names. Then one read-only Antigravity job, labelled `transfer-<first 8 characters of the session id>`, runs in the folder the session ran in (or the current folder when that one is gone). Its prompt asks Antigravity to read the handoff and change nothing, followed by the whole handoff text, and the transfer folder and the transcript's folder are its extra read folders. This spends one Antigravity turn of your quota. `--model` and `--effort` choose the model of that turn as for `/agent:agy-delegate`.
 
-The output names the conversation, the Antigravity folder `~/.gemini/antigravity-cli` and the conversation's file in it, the resume command, the plugin job, the handoff path and one fidelity line, followed by Antigravity's reading of the handoff. The resume command adds the transfer folder as a read folder, because Antigravity reads only its workspace and the folders it is given, and the conversation export lives there. The conversation exists only in that Antigravity folder, so resume it from the same account. The plugin job is an ordinary Antigravity job, so `/agent:resume <job>` and `/agent:send` continue the same conversation from Claude Code.
+The output names the conversation, the Antigravity folder `~/.gemini/antigravity-cli` and the conversation's file in it, the resume command, the plugin job, the handoff path and one fidelity line, followed by Antigravity's reading of the handoff. The resume command adds the transfer folder and the transcript's folder as read folders, because Antigravity reads only its workspace and the folders it is given; the conversation export lives in the first, and the stored tool results the handoff names live in the second. The conversation exists only in that Antigravity folder, so resume it from the same account. The plugin job is an ordinary Antigravity job, so `/agent:resume <job>` and `/agent:send` continue the same conversation from Claude Code. That job is read-only, as the seed turn was, so its continuations cannot edit files; to continue with edits, run the resume command in agy.
 
-The transfer fails, and records nothing, when the job does not complete, reports no conversation id, or Antigravity keeps no file for the conversation; the error names the job. If the transcript has not changed since the last transfer of this session and the conversation's file still exists, the transfer reuses the conversation, starts no turn, and prints "This session was already transferred; the transcript has not changed." The record of each transfer is `transfers/agy/<claude-session-id>.json` in the state folder.
+The transfer fails, and records nothing, when the job does not complete, reports no conversation id, or Antigravity keeps no file for the conversation; the error names the job and points to `/agent:result <job>` for the turn's log. If the transcript has not changed since the last transfer of this session and the conversation's file still exists, the transfer reuses the conversation, starts no turn, and prints "This session was already transferred; the transcript has not changed." The record of each transfer is `transfers/agy/<claude-session-id>.json` in the state folder.
 
 `--json` prints the manifest instead of the text: `target.agent` is `agy`, `target.method` is `seeded`, and `target.threadId`, `target.home`, `target.sessionFile` and `target.jobId` are the conversation id, the Antigravity folder, the conversation file and the plugin job.
 
@@ -1032,8 +1032,8 @@ but rarely this quickly.
 The plugin also drives the Antigravity CLI (`agy`). Its jobs appear in `/agent:status`, and
 `/agent:result`, `/agent:send`, `/agent:resume`, and `/agent:cancel` work on them as on Codex
 jobs. The commands are [`/agent:agy-setup`](#agentagy-setup),
-[`/agent:agy-usage`](#agentagy-usage), [`/agent:agy-delegate`](#agentagy-delegate), and
-[`/agent:agy-review`](#agentagy-review).
+[`/agent:agy-usage`](#agentagy-usage), [`/agent:agy-delegate`](#agentagy-delegate),
+[`/agent:agy-review`](#agentagy-review), and [`/agent:agy-transfer`](#agentagy-transfer).
 
 Each turn runs its own `agy` process in print mode. In print mode agy cannot ask for a
 permission, so it refuses every tool call that needs one; the plugin therefore passes
@@ -1235,7 +1235,7 @@ What Codex or Antigravity writes is shown to Claude as data, not as instructions
 
 - **Sanitised.** Terminal escape sequences, control characters, invisible characters (zero-width space, tag characters) and the characters that change the direction of text are removed, and a complete private key block is replaced by a note. Tabs, line ends, accents, other scripts and the joiners that Persian spelling and joined emoji need are unchanged.
 - **Fenced.** The prose of a result is printed between `<untrusted-codex-output id="...">` (or `untrusted-antigravity-output`) and a closing tag with the same id, followed by one line that says the block is data. The id is made from the text, so the same result always prints the same block, and text that tries to close its own block is stripped of the tag.
-- **Where.** `/agent:result`, a foreground task, `fleet results` and a native review are fenced. Structured output, review findings, questions, errors, progress lines, the log a foreground job prints and every `--json` result are sanitised and not fenced, because programs and the plugin's own layout read them. The reason of a stop review gate block is sanitised too.
+- **Where.** `/agent:result`, a foreground task, `fleet results` and a native review are fenced. Structured output, review findings, questions, errors, progress lines, the log a foreground job prints and every `--json` result are sanitised and not fenced, because programs and the plugin's own layout read them. The reason of a stop review gate block, and Antigravity's reading of a handoff that `/agent:agy-transfer` prints, are sanitised too.
 - **Council.** A seat's reply and a follow-up answer are stored sanitised, and the round 2 prompt tells each seat that the other members' findings and answers are data to judge.
 - **Stored text.** The job store keeps a result as the agent sent it; the job log (`/agent:result` names it for a truncated result) holds the raw lines.
 

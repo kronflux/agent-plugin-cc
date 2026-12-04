@@ -354,7 +354,7 @@ function addToolUse(census, block, line) {
   const { name } = block;
   const input = block.input && typeof block.input === "object" ? block.input : {};
   census.counts.toolCalls[name] = (census.counts.toolCalls[name] ?? 0) + 1;
-  if (name === "Bash" && typeof input.command === "string") {
+  if ((name === "Bash" || name === "PowerShell") && typeof input.command === "string") {
     census.commands.push({ text: excerpt(input.command, COMMAND_CHARS), line });
     if (census.commands.length > COMMAND_LIMIT) {
       census.commands.shift();
@@ -399,7 +399,19 @@ function storedResultFile(text) {
   while (end < text.length && !PATH_BOUNDARY.test(text[end])) {
     end += 1;
   }
-  return end > nameStart ? text.slice(start, end).replace(/[.,;:)\]]+$/, "") : null;
+  // A quoted path may hold spaces, as a Windows profile folder can: widen it to the opening quote
+  // when the path ends at a closing quote and that quote opens within the same line.
+  if (text[end] === "\"" && start > 0 && /\s/.test(text[start - 1])) {
+    const open = text.lastIndexOf("\"", start - 1);
+    const lineStart = text.lastIndexOf("\n", start - 1);
+    if (open !== -1 && open > lineStart && start - open <= 260) {
+      start = open + 1;
+    }
+  }
+  while (end > nameStart && ".,;:)]".includes(text[end - 1])) {
+    end -= 1;
+  }
+  return end > nameStart ? text.slice(start, end) : null;
 }
 
 // The events of one record, in block order, and the reason a record yields none when it is a
@@ -469,6 +481,13 @@ function recordEvents(record, line) {
   return { skip: null, events };
 }
 
+// A text kept for an excerpt: a slice a little longer than the longest excerpt, so the reader
+// never holds a whole large tool result, with the full length in `chars`.
+function kept(value, text) {
+  const full = String(text ?? "");
+  return { ...value, text: full.length > EXCERPT_CHARS + 256 ? full.slice(0, EXCERPT_CHARS + 256) : full, chars: full.length };
+}
+
 // Keeps what the handoff needs from the main conversation: the last request, the last assistant
 // text, every compaction summary, the events since the newest compaction and the last failed
 // tool call after the last assistant text.
@@ -485,14 +504,15 @@ function addExcerpts(census, record, line) {
       // previous transfer's report as the current state.
       state.inTransfer = true;
     } else if (text.trim() && !COMMAND_MARKUP.test(text)) {
-      state.lastRequest = { text, line };
+      state.lastRequest = kept({ line }, text);
       state.inTransfer = false;
     }
   }
   if (state.inTransfer) {
     for (const event of events) {
       if (event.kind === "compaction") {
-        state.compactions.unshift({ text: event.text, line, time: event.time });
+        state.compactions.push(kept({ line, time: event.time }, event.text));
+        state.recent = [];
       }
     }
     return;
@@ -500,16 +520,16 @@ function addExcerpts(census, record, line) {
   if (record.type === "assistant") {
     const text = messageText(record);
     if (text.trim()) {
-      state.currentState = { text, line };
+      state.currentState = kept({ line }, text);
       state.lastError = null;
     }
   }
   for (const event of events) {
     if (event.kind === "compaction") {
-      state.compactions.unshift({ text: event.text, line, time: event.time });
+      state.compactions.push(kept({ line, time: event.time }, event.text));
       state.recent = [];
     } else if (RECENT_KINDS.has(event.kind)) {
-      state.recent.push(event);
+      state.recent.push(event.kind === "tool-call" ? event : kept(event, event.text));
       if (state.recent.length > RECENT_EVENTS) {
         state.recent.shift();
       }
@@ -517,7 +537,7 @@ function addExcerpts(census, record, line) {
     if (event.kind === "tool-call" && event.toolUseId) {
       census.toolNames.set(event.toolUseId, event.tool);
     } else if (event.kind === "tool-result" && event.isError) {
-      state.lastError = { tool: census.toolNames.get(event.toolUseId) ?? null, text: event.text, line };
+      state.lastError = kept({ tool: census.toolNames.get(event.toolUseId) ?? null, line }, event.text);
     }
   }
 }
@@ -549,7 +569,7 @@ function clipEvent(event) {
     return result;
   }
   result.text = clip(event.text, EXCERPT_CHARS);
-  result.chars = event.text.length;
+  result.chars = event.chars ?? event.text.length;
   if (event.kind === "tool-result") {
     result.toolUseId = event.toolUseId;
     result.isError = event.isError;
@@ -561,7 +581,7 @@ function clipEvent(event) {
 }
 
 function clipExcerpt(excerptValue) {
-  return excerptValue ? { ...excerptValue, text: clip(excerptValue.text, EXCERPT_CHARS), chars: excerptValue.text.length } : null;
+  return excerptValue ? { ...excerptValue, text: clip(excerptValue.text, EXCERPT_CHARS), chars: excerptValue.chars ?? excerptValue.text.length } : null;
 }
 
 // Calls `onRecord(record, line)` for each JSON object line of `file`, read as a stream, and
@@ -822,7 +842,8 @@ export async function readClaudeSession(transcriptPath, { snapshot, profileDir, 
   const excerpts = {
     lastRequest: clipExcerpt(census.excerpts.lastRequest),
     currentState: clipExcerpt(census.excerpts.currentState),
-    compactions: census.excerpts.compactions.map(clipExcerpt),
+    // Kept in transcript order while reading; the handoff lists them newest first.
+    compactions: census.excerpts.compactions.map(clipExcerpt).reverse(),
     recent: census.excerpts.recent.map(clipEvent),
     openItems: [
       ...todoItems,

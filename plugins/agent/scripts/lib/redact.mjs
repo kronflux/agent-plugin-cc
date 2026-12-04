@@ -29,9 +29,12 @@ const URL_PASSWORD_PATTERN = /(:\/\/[^\s:@/]+:)([^\s@/]+)(@)/g;
 // a credential name, so a plain assignment never hides a credential later in the same word.
 const ASSIGNMENT_NAME_PATTERN = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)(\s*[:=]\s*)/g;
 // An unquoted value runs to the next whitespace, so a comma or semicolon inside it is redacted too.
-const VALUE_PATTERN = /"[^"]*"|'[^']*'|[^\s"']\S*/y;
-// The value scan ends at the next unescaped quote, which a later match would need to start.
-const JSON_PAIR_PATTERN = /("([A-Za-z0-9_.-]+)"\s*:\s*")((?:[^"\\]|\\.)*)(")/g;
+// A quoted value with no closing quote runs to the end of the text, because a text cut to a
+// length can end inside a quoted credential.
+const VALUE_PATTERN = /"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"']\S*/y;
+// The value scan ends at the next unescaped quote, which a later match would need to start, or
+// at the end of a text cut inside the value.
+const JSON_PAIR_PATTERN = /("([A-Za-z0-9_.-]+)"\s*:\s*")((?:[^"\\]|\\.)*)("|$)/g;
 // A credential name contains one of these words anywhere, so AWS_SECRET_ACCESS_KEY,
 // client_secret and DB_PASSWORD all count, whatever the name's length.
 const CREDENTIAL_WORD = /secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|credential/i;
@@ -74,7 +77,8 @@ function redactAssignments(text) {
       continue;
     }
     const quote = value[0][0] === "\"" || value[0][0] === "'" ? value[0][0] : "";
-    result += `${text.slice(copied, names.lastIndex)}${quote}${REDACTED}${quote}`;
+    const closed = quote && value[0].length > 1 && value[0].endsWith(quote);
+    result += `${text.slice(copied, names.lastIndex)}${quote}${REDACTED}${closed ? quote : ""}`;
     copied = values.lastIndex;
     names.lastIndex = values.lastIndex;
   }

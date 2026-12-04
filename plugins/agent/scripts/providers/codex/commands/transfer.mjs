@@ -201,13 +201,15 @@ export async function executeTransfer(cwd, options = {}) {
   if (!writeMap) {
     target.resumeCommand = bareResumeCommand(threadId);
     pointer = reused ? (record.pointer ?? null) : "none";
-  } else if (reused) {
+  } else if (reused && record.pointer === "injected" && record.pointerFile === MAP_FILE) {
+    pointer = "injected";
+    target.pointerInjected = true;
+    target.resumeCommand = bareResumeCommand(threadId);
+  } else if (reused && record.pointer !== "injected") {
     pointer = record.pointer ?? null;
-    if (pointer === "injected") {
-      target.pointerInjected = true;
-      target.resumeCommand = bareResumeCommand(threadId);
-    }
   } else {
+    // A new thread, or a reused one whose pointer names a document this version no longer
+    // writes, such as SESSION-MAP.md, gets a pointer to the handoff.
     try {
       await injectThreadPointer(cwd, threadId, importedThreadPointer(mapPath));
       target.pointerInjected = true;
@@ -253,6 +255,7 @@ export async function executeTransfer(cwd, options = {}) {
     importedAt: reused ? record.importedAt : new Date().toISOString(),
     mapDir: writeMap ? mapDir : (record?.mapDir ?? null),
     pointer,
+    pointerFile: pointer === "injected" ? MAP_FILE : null,
     census: recordCensus
   });
 

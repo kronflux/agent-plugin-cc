@@ -183,6 +183,8 @@ export function writeTransferRecord(stateDir, record) {
     importedAt: record.importedAt,
     mapDir: record.mapDir ?? null,
     pointer: record.pointer ?? null,
+    // The document the injected pointer names; null for records written before it was kept.
+    pointerFile: record.pointerFile ?? null,
     census: record.census ?? null
   };
   writeFileReplacing(transferRecordPath(stateDir, value.sessionId), `${JSON.stringify(value, null, 2)}\n`);

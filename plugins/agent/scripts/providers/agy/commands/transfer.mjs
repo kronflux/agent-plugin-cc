@@ -14,10 +14,10 @@ import { buildManifest } from "../../../lib/transfer/manifest.mjs";
 import { readClaudeSession, resolveClaudeTranscript } from "../../../lib/transfer/sources/claude-code.mjs";
 import { sanitizeAgentText } from "../../../lib/untrusted.mjs";
 import { resolveWorkspaceRoot } from "../../../lib/workspace.mjs";
-import { stageTranscriptSnapshot, transferMapDir, writeFileReplacing } from "../../codex/claude-session-transfer.mjs";
+import { stageTranscriptSnapshot, writeFileReplacing } from "../../codex/claude-session-transfer.mjs";
 import { agyProvider } from "../index.mjs";
 import { ensureAgyAvailable, readAgySavedModel, readAgyTurnTimeoutMs } from "../runtime.mjs";
-import { agyConversationFile, agyHome, readAgyTransferRecord, writeAgyTransferRecord } from "../transfer-record.mjs";
+import { agyConversationFile, agyHome, agyTransferDir, readAgyTransferRecord, writeAgyTransferRecord } from "../transfer-record.mjs";
 import { buildTaskJobFields } from "./task.mjs";
 
 export const usage = "transfer [--source <claude-jsonl>] [--model <id>] [--effort <level>] [--json]";
@@ -58,9 +58,13 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The command that continues the conversation in agy, with the transfer folder readable. */
-export function agyResumeCommand(conversationId, transferDir) {
-  return `agy --conversation ${conversationId} --add-dir "${transferDir}"`;
+/**
+ * The command that continues the conversation in agy with the folders the seed turn could read:
+ * the transfer folder and, when given, the transcript's folder, which holds the stored tool
+ * results the handoff names.
+ */
+export function agyResumeCommand(conversationId, transferDir, transcriptDir = null) {
+  return `agy --conversation ${conversationId} --add-dir "${transferDir}"${transcriptDir ? ` --add-dir "${transcriptDir}"` : ""}`;
 }
 
 // The job label of a transfer: transfer- and the first eight characters of the session id.
@@ -185,7 +189,7 @@ async function runSeedJob(cwd, { runCwd, prompt, label, addDirs, model, effort, 
 // The conversation the seed job created; throws, naming the job, when the job failed, reported no
 // conversation, or agy has no file for that conversation.
 function seededConversation({ jobId, view }) {
-  const failed = (reason) => new Error(`The Antigravity seed turn, job ${jobId}, ${reason}. No transfer was recorded.`);
+  const failed = (reason) => new Error(`The Antigravity seed turn, job ${jobId}, ${reason}. No transfer was recorded. See the turn's log with /agent:result ${jobId}, check Antigravity with /agent:agy-setup, then transfer again.`);
   if (view.state !== "completed") {
     const answer = sanitizeAgentText(String(view.row.result_text ?? "")).trim();
     const detail = answer ? `; Antigravity answered: ${answer.length > 2000 ? `${answer.slice(0, 2000)}…` : answer}` : "";
@@ -220,7 +224,7 @@ export async function executeAgyTransfer(cwd, options = {}) {
   const sessionId = path.basename(sourcePath, ".jsonl");
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   const stateDir = resolveStateDir(workspaceRoot);
-  const transferDir = transferMapDir(stateDir, sessionId);
+  const transferDir = agyTransferDir(stateDir, sessionId);
   const handoffPath = path.join(transferDir, HANDOFF_FILE);
   const home = agyHome();
 
@@ -263,7 +267,7 @@ export async function executeAgyTransfer(cwd, options = {}) {
     home,
     sessionFile: reused ? agyConversationFile(record.conversationId) : null,
     method: METHOD,
-    resumeCommand: reused ? agyResumeCommand(record.conversationId, transferDir) : null,
+    resumeCommand: reused ? agyResumeCommand(record.conversationId, transferDir, path.dirname(sourcePath)) : null,
     importId: null,
     staged: true,
     stagedCopyRemoved,
@@ -302,7 +306,7 @@ export async function executeAgyTransfer(cwd, options = {}) {
     Object.assign(target, {
       threadId: seeded.conversationId,
       sessionFile: seeded.conversationFile,
-      resumeCommand: agyResumeCommand(seeded.conversationId, transferDir),
+      resumeCommand: agyResumeCommand(seeded.conversationId, transferDir, path.dirname(sourcePath)),
       jobId: seed.jobId
     });
     ({ manifest } = writeDocuments());
