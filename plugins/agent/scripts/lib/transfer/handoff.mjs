@@ -145,12 +145,7 @@ function budgeted(text, limit, { line, chars } = {}) {
   return `${kept}\n[${plural(total - kept.length, "more character")} left out here; the whole text is at ${where}]`;
 }
 
-// Codex calls a conversation a thread; other targets call it a conversation.
-function targetNoun(target) {
-  return target?.agent === "codex" ? "thread" : "conversation";
-}
-
-function whatThisIs(manifest) {
+function whatThisIs(manifest, noun) {
   const { source, target } = manifest;
   const sourceName = source.agentDisplayName ?? "source";
   const targetName = target.agentDisplayName ?? "target";
@@ -166,7 +161,7 @@ function whatThisIs(manifest) {
   ];
   if (target.threadId || target.home) {
     lines.push(
-      `- ${targetName} ${targetNoun(target)} ${code(known(target.threadId))}${target.home ? ` in the home ${code(target.home)}` : ""}; its session file is ${target.sessionFile ? code(target.sessionFile) : "unknown"}. It can be resumed only where ${targetName} uses that home.`
+      `- ${targetName} ${noun} ${code(known(target.threadId))}${target.home ? ` in the home ${code(target.home)}` : ""}; its session file is ${target.sessionFile ? code(target.sessionFile) : "unknown"}. It can be resumed only where ${targetName} uses that home.`
     );
   }
   if (target.jobId) {
@@ -397,7 +392,7 @@ function whereTheRecordIs(manifest, exportIndex) {
   return lines;
 }
 
-function fidelity(manifest) {
+function fidelity(manifest, noun) {
   const { target, fidelity: kept, source, counts } = manifest;
   const targetName = target.agentDisplayName ?? "the target";
   const lines = [];
@@ -407,7 +402,7 @@ function fidelity(manifest) {
     lines.push(`- The ${targetName} thread holds none of the session's conversation; its first turn names this file.`);
   } else {
     lines.push(
-      `- Imported into the ${targetName} ${targetNoun(target)}: ${kept.imported.length > 0 ? kept.imported.join("; ") : "nothing"}.`,
+      `- Imported into the ${targetName} ${noun}: ${kept.imported.length > 0 ? kept.imported.join("; ") : "nothing"}.`,
       `- Not imported: ${kept.dropped.length > 0 ? kept.dropped.join("; ") : "nothing"}.`
     );
   }
@@ -444,12 +439,12 @@ function section(heading, lines) {
  * excerpt is redacted and cut to its budget; the document is kept within 120,000 characters by
  * leaving out the oldest recent events first, then the oldest compaction summaries.
  */
-export function renderHandoff(manifest, excerpts, { exportIndex = null } = {}) {
+export function renderHandoff(manifest, excerpts, { exportIndex = null, conversationNoun = "conversation" } = {}) {
   // Every section and block is rendered once; only the two sections that shrink are joined again
   // while the document is over its cap.
   const head = [
     "# Session handoff\n",
-    section("What this is", whatThisIs(manifest)),
+    section("What this is", whatThisIs(manifest, conversationNoun)),
     section("Continue from here", continueFromHere(manifest)),
     section("Last user request", lastRequest(excerpts)),
     section("Current state", currentState(excerpts)),
@@ -459,7 +454,7 @@ export function renderHandoff(manifest, excerpts, { exportIndex = null } = {}) {
   const rest = [
     section("How to read the previous session", howToRead(manifest)),
     section("Where the full record is", whereTheRecordIs(manifest, exportIndex)),
-    section("Fidelity", fidelity(manifest))
+    section("Fidelity", fidelity(manifest, conversationNoun))
   ].join("\n");
   let tail = [filesSection, rest].join("\n");
   const summaryBlocks = (excerpts?.compactions ?? []).map(compactionBlock);

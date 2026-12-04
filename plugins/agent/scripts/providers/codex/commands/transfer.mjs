@@ -99,7 +99,7 @@ function threadName(summary, sessionId) {
 }
 
 function writeMapFiles(mapDir, manifest, excerpts, exportIndex) {
-  writeFileReplacing(path.join(mapDir, MAP_FILE), renderHandoff(manifest, excerpts, { exportIndex }));
+  writeFileReplacing(path.join(mapDir, MAP_FILE), renderHandoff(manifest, excerpts, { exportIndex, conversationNoun: "thread" }));
   writeFileReplacing(path.join(mapDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
