@@ -77,6 +77,7 @@ const RECENT_EVENTS = 40;
 const RECENT_KINDS = new Set(["user", "assistant", "tool-call", "tool-result"]);
 // User text that Claude Code writes for a slash command or its output, not a request.
 const COMMAND_MARKUP = /^\s*<(command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat)>/;
+const TRANSFER_COMMAND = /<command-name>\/?agent:(codex|agy)-transfer<\/command-name>/;
 // A tool result names its stored output by a path into the session's tool-results folder. The
 // folder name is found first and the path is widened from it to the nearest boundaries, because a
 // pattern that starts with an open character class restarts at every position of a long word.
@@ -479,9 +480,22 @@ function addExcerpts(census, record, line) {
   const state = census.excerpts;
   if (record.type === "user" && !record.isCompactSummary && !events.some((event) => event.kind === "tool-result")) {
     const text = events.map((event) => event.text).join("\n");
-    if (text.trim() && !COMMAND_MARKUP.test(text)) {
+    if (TRANSFER_COMMAND.test(text)) {
+      // A transfer of this session is not part of its work: the handoff would otherwise name the
+      // previous transfer's report as the current state.
+      state.inTransfer = true;
+    } else if (text.trim() && !COMMAND_MARKUP.test(text)) {
       state.lastRequest = { text, line };
+      state.inTransfer = false;
     }
+  }
+  if (state.inTransfer) {
+    for (const event of events) {
+      if (event.kind === "compaction") {
+        state.compactions.unshift({ text: event.text, line, time: event.time });
+      }
+    }
+    return;
   }
   if (record.type === "assistant") {
     const text = messageText(record);

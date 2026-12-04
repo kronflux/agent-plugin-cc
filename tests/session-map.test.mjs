@@ -753,3 +753,27 @@ test("the neutral transfer modules name no client", () => {
     );
   }
 });
+
+test("a transfer of the session is left out of its current state and recent activity", async (t) => {
+  const session = writeHandoffSession(t);
+  const records = [
+    ...session.records,
+    { type: "user", timestamp: "2026-11-02T09:00:00.000Z", message: { role: "user", content: "<command-message>agent:agy-transfer</command-message>\n<command-name>/agent:agy-transfer</command-name>" } },
+    { type: "user", isMeta: true, timestamp: "2026-11-02T09:00:01.000Z", message: { role: "user", content: [{ type: "text", text: "Antigravity conversation: abc" }] } },
+    { type: "assistant", timestamp: "2026-11-02T09:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "Session transferred to Antigravity." }] } }
+  ];
+  fs.writeFileSync(session.transcript, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`, "utf8");
+
+  const { excerpts } = await readClaudeSession(session.transcript, { snapshot: snapshotOf(session.transcript), profileDir: session.profile, now: FIXED_NOW });
+
+  assert.equal(excerpts.currentState.text, FINAL_STATE);
+  assert.equal(excerpts.lastRequest.text, "Request 40");
+  assert.equal(excerpts.recent.at(-1).text, FINAL_STATE);
+
+  records.push({ type: "user", timestamp: "2026-11-02T10:00:00.000Z", message: { role: "user", content: "Carry on with the tests." } });
+  records.push({ type: "assistant", timestamp: "2026-11-02T10:00:01.000Z", message: { role: "assistant", content: [{ type: "text", text: "Writing the tests." }] } });
+  fs.writeFileSync(session.transcript, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`, "utf8");
+  const after = await readClaudeSession(session.transcript, { snapshot: snapshotOf(session.transcript), profileDir: session.profile, now: FIXED_NOW });
+  assert.equal(after.excerpts.lastRequest.text, "Carry on with the tests.");
+  assert.equal(after.excerpts.currentState.text, "Writing the tests.");
+});

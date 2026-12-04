@@ -65,7 +65,17 @@ const TOOL_GUIDES = {
     TodoWrite: ["replaces the session's to-do list with the list in its input", "keep a task list or plan"],
     WebFetch: ["fetches a web page and reads its content", "fetch a web page"],
     WebSearch: ["searches the web", "search the web"],
-    Skill: ["loads a named skill, a set of instructions the agent then follows", "read and follow the instructions it names, if you have them"]
+    Skill: ["loads a named skill, a set of instructions the agent then follows", "read and follow the instructions it names, if you have them"],
+    REPL: ["runs a JavaScript snippet in a persistent session; the snippet can run shell commands and call the other tools, and its output is the tool result", "run the same commands or script with your shell"],
+    Poll: ["waits for work that a REPL snippet or another tool started in the background; its result holds that work's output", "wait for, or check on, a command you started in the background"],
+    BashOutput: ["reads new output of a shell command running in the background", "check a background command's output"],
+    KillShell: ["stops a shell command running in the background", "stop a background command"],
+    AskUserQuestion: ["asks the user a multiple-choice question; the user's answer is the tool result", "ask the user"],
+    ExitPlanMode: ["presents a plan for the user's approval", "present the plan and wait for approval"],
+    SendMessage: ["sends a message to another agent the session started", "no equivalent; read the message as context"],
+    TaskCreate: ["adds an item to the session's task list", "keep a task list or plan"],
+    TaskUpdate: ["changes an item of the session's task list, such as marking it done", "keep a task list or plan"],
+    ToolSearch: ["loads the definition of a tool that was not loaded yet", "no equivalent; ignore it"]
   }
 };
 const MCP_TOOL = /^mcp__(.+?)__(.+)$/;
@@ -133,6 +143,11 @@ function budgeted(text, limit, { line, chars } = {}) {
   return `${kept}\n[${plural(total - kept.length, "more character")} left out here; the whole text is at ${where}]`;
 }
 
+// Codex calls a conversation a thread; other targets call it a conversation.
+function targetNoun(target) {
+  return target?.agent === "codex" ? "thread" : "conversation";
+}
+
 function whatThisIs(manifest) {
   const { source, target } = manifest;
   const sourceName = source.agentDisplayName ?? "source";
@@ -149,7 +164,7 @@ function whatThisIs(manifest) {
   ];
   if (target.threadId || target.home) {
     lines.push(
-      `- ${targetName} conversation ${code(known(target.threadId))}${target.home ? ` in the home ${code(target.home)}` : ""}; its session file is ${target.sessionFile ? code(target.sessionFile) : "unknown"}. It can be resumed only where ${targetName} uses that home.`
+      `- ${targetName} ${targetNoun(target)} ${code(known(target.threadId))}${target.home ? ` in the home ${code(target.home)}` : ""}; its session file is ${target.sessionFile ? code(target.sessionFile) : "unknown"}. It can be resumed only where ${targetName} uses that home.`
     );
   }
   if (target.jobId) {
@@ -194,6 +209,9 @@ function openItems(manifest, excerpts) {
   const items = excerpts?.openItems ?? manifest.openItems ?? [];
   const labels = { todo: "to-do", subagent: "sub-agent", "tool-error": "failed tool call" };
   if (items.length === 0) {
+    if (!manifest.todoState) {
+      return ["The session recorded no to-do list and no open item."];
+    }
     lines.push("", "No open item was recorded.");
   } else {
     lines.push("", ...items.map((item) => `- ${labels[item.kind] ?? item.kind}: ${oneLine(redactSecrets(item.text))}`));
@@ -387,7 +405,7 @@ function fidelity(manifest) {
     lines.push(`- The ${targetName} thread holds none of the session's conversation; its first turn names this file.`);
   } else {
     lines.push(
-      `- Imported into the ${targetName} conversation: ${kept.imported.length > 0 ? kept.imported.join("; ") : "nothing"}.`,
+      `- Imported into the ${targetName} ${targetNoun(target)}: ${kept.imported.length > 0 ? kept.imported.join("; ") : "nothing"}.`,
       `- Not imported: ${kept.dropped.length > 0 ? kept.dropped.join("; ") : "nothing"}.`
     );
   }

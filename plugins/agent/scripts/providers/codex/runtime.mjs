@@ -1066,7 +1066,7 @@ export async function importExternalAgentSession(cwd, options = {}) {
       rolloutPath,
       warnings,
       importId: typeof completion?.importId === "string" ? completion.importId : null,
-      codexVersion: /^codex-cli\s+(\S+)/.exec(availability.detail ?? "")?.[1] ?? null,
+      codexVersion: /^codex-cli\s+([^\s;,]+)/.exec(availability.detail ?? "")?.[1] ?? null,
       stderr: cleanCodexStderr(client.stderr)
     };
   });
