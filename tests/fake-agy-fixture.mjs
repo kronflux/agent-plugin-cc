@@ -68,12 +68,18 @@ const LINGERING = new Set(["slow", "hang", "silent", "chatty-silent", "replay-th
 //   Fake Model with nothing left and a reset time.
 // - "fail-first-turn": ends turn 1 at once with status ERROR and a response whose braces are not
 //   JSON; a later line gets a normal SUCCESS turn.
+// - "no-conversation-id": every event leaves out conversation_id, and no conversation file is
+//   written.
+//
+// With `{ conversationFiles: true }` a print-mode process that starts a new conversation creates
+// an empty <home>/.gemini/antigravity-cli/conversations/<id>.db, where agy keeps a conversation;
+// <home> is os.homedir(), so a test using it points HOME and USERPROFILE at a temporary folder.
 //
 // With `recordIdentities` (the default for "slow", "hang", "silent" and "chatty-silent") each
 // print-mode process, and the child of `spawnChild`, is also added as `{ pid, startToken }` to
 // `identities` once readProcessIdentity has read it, so a test can stop it with
 // stopOwnedProcesses.
-export function installFakeAgy(binDir, behavior = "ok", { spawnChild = false, slowMs = 3000, recordIdentities = LINGERING.has(behavior) } = {}) {
+export function installFakeAgy(binDir, behavior = "ok", { spawnChild = false, slowMs = 3000, recordIdentities = LINGERING.has(behavior), conversationFiles = false } = {}) {
   const statePath = path.join(binDir, "agy-state.json");
   const scriptPath = path.join(binDir, "agy");
   const source = `#!/usr/bin/env node
@@ -85,6 +91,7 @@ const BEHAVIOR = ${JSON.stringify(behavior)};
 const SPAWN_CHILD = ${JSON.stringify(spawnChild)};
 const SLOW_MS = ${JSON.stringify(slowMs)};
 const RECORD_IDENTITIES = ${JSON.stringify(recordIdentities)};
+const CONVERSATION_FILES = ${JSON.stringify(conversationFiles)};
 const PROCESS_LIB = ${JSON.stringify(PROCESS_LIB)};
 const args = process.argv.slice(2);
 
@@ -266,6 +273,16 @@ const { conversationId, runIndex, conversation } = updateState((state) => {
   return { conversationId: id, runIndex: state.runs.length - 1, conversation: state.conversations[id] || { steps: 0, turns: 0, lastUserInput: null } };
 });
 recordIdentity(process.pid);
+if (CONVERSATION_FILES && !CONTINUED && BEHAVIOR !== "no-conversation-id") {
+  const folder = require("node:path").join(require("node:os").homedir(), ".gemini", "antigravity-cli", "conversations");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(require("node:path").join(folder, conversationId + ".db"), "");
+}
+
+// The event as written: without conversation_id for "no-conversation-id".
+function shaped(event) {
+  return BEHAVIOR === "no-conversation-id" ? JSON.parse(JSON.stringify(event, (key, value) => (key === "conversation_id" ? undefined : value))) : event;
+}
 
 function readSchema() {
   try {
@@ -379,13 +396,15 @@ function recordOutput(line) {
 
 // Writes synchronously, so every event is out before an immediate process.exit.
 function emitNow(event) {
-  recordOutput(JSON.stringify(event));
-  fs.writeSync(1, JSON.stringify(event) + "\\n");
+  const line = JSON.stringify(shaped(event));
+  recordOutput(line);
+  fs.writeSync(1, line + "\\n");
 }
 
 function emit(event) {
-  recordOutput(JSON.stringify(event));
-  process.stdout.write(JSON.stringify(event) + "\\n");
+  const line = JSON.stringify(shaped(event));
+  recordOutput(line);
+  process.stdout.write(line + "\\n");
 }
 
 // Keeps the conversation's step index and turn count for its next process.

@@ -257,6 +257,28 @@ The output names the Codex thread, the Codex home it was created in, its session
 
 `--json` prints the manifest instead of the text. The thread id and the resume command are `target.threadId` and `target.resumeCommand`, the Codex home and the session file are `target.home` and `target.sessionFile`, and the transcript path and the Claude session id are `source.transcriptPath` and `source.sessionId`.
 
+### `/agent:agy-transfer`
+
+Creates an Antigravity conversation that already holds the current Claude Code session's handoff, and prints its id and an `agy --conversation <id> --add-dir "<transfer folder>"` command that continues it.
+
+Use it when you want to carry on a Claude Code conversation in Antigravity with the agent already knowing what was being done, what changed, and what is next.
+
+Examples:
+
+```bash
+/agent:agy-transfer
+/agent:agy-transfer --source ~/.claude/projects/-Users-me-repo/<session-id>.jsonl
+/agent:agy-transfer --model <id> --effort medium
+```
+
+Antigravity has no way to import a conversation, and the plugin does not write Antigravity's own conversation files. The transfer therefore seeds a new conversation instead: the source transcript is found as for `/agent:codex-transfer`, copied once, and described in the handoff, `HANDOFF.md`, and the conversation export, `conversation/`, in `transfers/<claude-session-id>/` of the plugin's state folder for the repository. Then one read-only Antigravity job, labelled `transfer-<first 8 characters of the session id>`, runs in the folder the session ran in (or the current folder when that one is gone). Its prompt asks Antigravity to read the handoff and change nothing, followed by the whole handoff text, and the transfer folder and the transcript's folder are its extra read folders. This spends one Antigravity turn of your quota. `--model` and `--effort` choose the model of that turn as for `/agent:agy-delegate`.
+
+The output names the conversation, the Antigravity folder `~/.gemini/antigravity-cli` and the conversation's file in it, the resume command, the plugin job, the handoff path and one fidelity line, followed by Antigravity's reading of the handoff. The resume command adds the transfer folder as a read folder, because Antigravity reads only its workspace and the folders it is given, and the conversation export lives there. The conversation exists only in that Antigravity folder, so resume it from the same account. The plugin job is an ordinary Antigravity job, so `/agent:resume <job>` and `/agent:send` continue the same conversation from Claude Code.
+
+The transfer fails, and records nothing, when the job does not complete, reports no conversation id, or Antigravity keeps no file for the conversation; the error names the job. If the transcript has not changed since the last transfer of this session and the conversation's file still exists, the transfer reuses the conversation, starts no turn, and prints "This session was already transferred; the transcript has not changed." The record of each transfer is `transfers/agy/<claude-session-id>.json` in the state folder.
+
+`--json` prints the manifest instead of the text: `target.agent` is `agy`, `target.method` is `seeded`, and `target.threadId`, `target.home`, `target.sessionFile` and `target.jobId` are the conversation id, the Antigravity folder, the conversation file and the plugin job.
+
 ### Jobs, chains and labels
 
 Every task and review of either agent is a job in the [job store](#job-store). Jobs that

@@ -135,6 +135,11 @@ test("transfer, result, and cancel commands are exposed as deterministic runtime
   assert.match(transfer, /codex resume <session-id>/);
   assert.match(transfer, /`Codex home` path/);
   assert.match(transfer, /`Codex session file` path/);
+  const agyTransfer = read("commands/agy-transfer.md");
+  assert.match(agyTransfer, /disable-model-invocation:\s*true/);
+  assert.match(agyTransfer, /agy-companion\.mjs" transfer "\$ARGUMENTS"/);
+  assert.match(agyTransfer, /agy --conversation <id> --add-dir "<folder>"/);
+  assert.match(agyTransfer, /`Conversation file` path/);
   assert.match(result, /disable-model-invocation:\s*true/);
   assert.match(result, /agent-companion\.mjs" result "\$ARGUMENTS"/);
   assert.match(cancel, /disable-model-invocation:\s*true/);
@@ -206,6 +211,7 @@ const COMMAND_NAMES = [
   "agy-delegate",
   "agy-review",
   "agy-setup",
+  "agy-transfer",
   "agy-usage",
   "cancel",
   "codex-delegate",
@@ -419,6 +425,7 @@ const COMMAND_TABLE = {
     calls: [/codex-companion\.mjs" setup "--json \$ARGUMENTS"/]
   },
   "agy-setup": { tools: PRINT_ONLY, modelInvocation: false, calls: [/agy-companion\.mjs" setup "\$ARGUMENTS"/] },
+  "agy-transfer": { tools: PRINT_ONLY, modelInvocation: false, calls: [/agy-companion\.mjs" transfer "\$ARGUMENTS"/] },
   "agy-usage": { tools: PRINT_ONLY, modelInvocation: false, calls: [/agy-companion\.mjs" usage "\$ARGUMENTS"/] },
   // send and resume take free text, so the model writes it into a quoted heredoc on stdin.
   send: {

@@ -9,12 +9,14 @@ import { createAgyDriver } from "./providers/agy/driver.mjs";
 import * as reviewCommand from "./providers/agy/commands/review.mjs";
 import * as setupCommand from "./providers/agy/commands/setup.mjs";
 import * as taskCommand from "./providers/agy/commands/task.mjs";
+import * as transferCommand from "./providers/agy/commands/transfer.mjs";
 import * as usageCommand from "./providers/agy/commands/usage.mjs";
 
 const SUBCOMMAND_USAGE = {
   setup: setupCommand.usage,
   task: taskCommand.usage,
   review: reviewCommand.usage,
+  transfer: transferCommand.usage,
   usage: usageCommand.usage
 };
 
@@ -45,6 +47,8 @@ async function runSubcommand(subcommand, argv) {
       return taskCommand.handleResumeCandidate(argv);
     case "review":
       return reviewCommand.run(argv);
+    case "transfer":
+      return transferCommand.run(argv);
     case "usage":
       return usageCommand.run(argv);
     default:
