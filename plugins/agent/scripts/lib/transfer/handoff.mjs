@@ -7,6 +7,10 @@ import { redactSecrets } from "../redact.mjs";
 // guides are keyed by the source agent's id.
 
 const DOCUMENT_CHARS = 120000;
+// The files of one kind that the record section names before it counts the rest.
+const RESOURCE_PATHS = 8;
+// The characters each list of files, commands and sub-agents may take.
+const LIST_CHARS = 10000;
 const BUDGETS = Object.freeze({
   lastRequest: 4000,
   currentState: 8000,
@@ -283,12 +287,32 @@ function recentActivity(blocks, dropped) {
   return lines;
 }
 
+// The newest of `lines` that fit in LIST_CHARS, oldest first, under a line that counts the older
+// ones left out. The lists are in the session's order, so the end of each is the newest.
+function newest(lines, noun) {
+  let size = 0;
+  let first = lines.length;
+  while (first > 0 && size + lines[first - 1].length + 1 <= LIST_CHARS) {
+    first -= 1;
+    size += lines[first].length + 1;
+  }
+  if (first === 0) {
+    return lines;
+  }
+  return [`${plural(first, `older ${noun}`)} left out to keep this list short; the manifest lists every one.`, "", ...lines.slice(first)];
+}
+
 function filesCommandsSubagents(manifest) {
   const lines = ["### Files touched", ""];
   if (manifest.filesTouched.length === 0) {
     lines.push("No file was changed by an edit or write tool.");
   } else {
-    lines.push(...manifest.filesTouched.map((file) => `- ${code(file.path)}: ${plural(file.changes, "change")}; pre-edit copy: ${file.hasHistory ? "yes, in file history" : "no"}`));
+    lines.push(
+      ...newest(
+        manifest.filesTouched.map((file) => `- ${code(file.path)}: ${plural(file.changes, "change")}; pre-edit copy: ${file.hasHistory ? "yes, in file history" : "no"}`),
+        "file"
+      )
+    );
   }
   lines.push("", "### Commands run", "");
   if (manifest.commands.length === 0) {
@@ -297,7 +321,7 @@ function filesCommandsSubagents(manifest) {
     lines.push(
       `The last ${plural(manifest.commands.length, "shell command")}, oldest first, each cut to 160 characters with secrets redacted:`,
       "",
-      ...manifest.commands.map((command) => `- line ${command.line}: ${code(command.text)}`)
+      ...newest(manifest.commands.map((command) => `- line ${command.line}: ${code(command.text)}`), "command")
     );
   }
   lines.push("", "### Sub-agents", "");
@@ -305,9 +329,12 @@ function filesCommandsSubagents(manifest) {
     lines.push("The session started no sub-agent.");
   } else {
     lines.push(
-      ...manifest.subagents.map(
-        (agent) =>
-          `- ${agent.name ? code(agent.name) : code(agent.id)}; type: ${known(agent.type)}; description: ${known(redactSecrets(agent.description ?? ""))}; status: ${known(agent.status)}; transcript: ${code(agent.transcriptPath)}`
+      ...newest(
+        manifest.subagents.map(
+          (agent) =>
+            `- ${agent.name ? code(agent.name) : code(agent.id)}; type: ${known(agent.type)}; description: ${known(redactSecrets(agent.description ?? ""))}; status: ${known(agent.status)}; transcript: ${code(agent.transcriptPath)}`
+        ),
+        "sub-agent"
       )
     );
   }
@@ -360,10 +387,15 @@ function resourceLegend(manifest) {
       lines.push(`- **${kind}**: ${KIND_DESCRIPTIONS[kind]}. none for this session.`);
       continue;
     }
-    const paths = entries.map((entry) => {
+    // A session can hold hundreds of files of one kind; the manifest lists each, so this names
+    // the first few and counts the rest.
+    const paths = entries.slice(0, RESOURCE_PATHS).map((entry) => {
       const size = entry.bytes === null || entry.bytes === undefined ? "folder" : plural(entry.bytes, "byte");
       return `  - ${code(entry.path)} (${size}${entry.sha256 ? `, SHA-256 ${entry.sha256}` : ""})`;
     });
+    if (entries.length > RESOURCE_PATHS) {
+      paths.push(`  - and ${entries.length - RESOURCE_PATHS} more of this kind; the manifest lists every one with its size and hash.`);
+    }
     lines.push(`- **${kind}**: ${KIND_DESCRIPTIONS[kind]}. ${entries[0].readHint}`, ...paths);
   }
   const unknownKinds = manifest.resources.filter((resource) => !KIND_ORDER.includes(resource.kind));
@@ -436,8 +468,9 @@ function section(heading, lines) {
 /**
  * Renders HANDOFF.md for `manifest` and the source reader's `excerpts` as Markdown with eleven
  * level-2 sections. `exportIndex` is the result of the conversation export, or null. Every
- * excerpt is redacted and cut to its budget; the document is kept within 120,000 characters by
- * leaving out the oldest recent events first, then the oldest compaction summaries.
+ * excerpt is redacted and cut to its budget, and each list of files, commands and sub-agents
+ * keeps its newest entries; the document is kept within 120,000 characters by leaving out the
+ * oldest recent events first, then the oldest compaction summaries.
  */
 export function renderHandoff(manifest, excerpts, { exportIndex = null, conversationNoun = "conversation" } = {}) {
   // Every section and block is rendered once; only the two sections that shrink are joined again
@@ -485,9 +518,8 @@ export function renderHandoff(manifest, excerpts, { exportIndex = null, conversa
   const droppedEvents = fewest(eventBlocks.length, (count) => assemble(0, count).length);
   const droppedSummaries = fewest(summaryBlocks.length, (count) => assemble(count, droppedEvents).length);
   let text = assemble(droppedSummaries, droppedEvents);
-  // The lists of files, commands and sub-agents have no budget of their own; a session with very
-  // many of them has that section cut, so the sections after it, which name where the full record
-  // is, are kept.
+  // A document still over its cap has the files section cut, so the sections after it, which name
+  // where the full record is, are kept.
   if (text.length > DOCUMENT_CHARS) {
     const cut = "\n\n[The rest of this section was left out to keep this document within 120,000 characters; the manifest lists every file, command and sub-agent.]\n";
     filesSection = filesSection.slice(0, Math.max(0, filesSection.length - (text.length - DOCUMENT_CHARS) - cut.length)) + cut;

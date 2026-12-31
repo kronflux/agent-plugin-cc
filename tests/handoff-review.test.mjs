@@ -140,7 +140,7 @@ test("a compaction during a transfer turn clears the recent activity", async (t)
   assert.equal(summary.excerpts.compactions[0].text, "Summary of everything.");
 });
 
-test("over its cap, the handoff cuts the files section and keeps where the full record is", async (t) => {
+test("a session that changed thousands of files lists the newest and keeps where the full record is", async (t) => {
   const records = [user("Edit many files.")];
   for (let index = 0; index < 4000; index += 1) {
     records.push(assistant([{ type: "tool_use", id: `toolu_m${index}`, name: "Write", input: { file_path: `/work/${"deep/".repeat(12)}file-${index}.txt`, content: "x" } }]));
@@ -153,5 +153,35 @@ test("over its cap, the handoff cuts the files section and keeps where the full 
   assert.ok(handoff.length <= 120000, `${handoff.length} characters`);
   assert.ok(handoff.includes("\n## Where the full record is\n"), "the record section is kept");
   assert.ok(handoff.includes("\n## Fidelity\n"), "the fidelity section is kept");
-  assert.ok(handoff.includes("the manifest lists every file, command and sub-agent"));
+  const files = handoff.slice(handoff.indexOf("\n### Files touched\n"), handoff.indexOf("\n### Commands run\n"));
+  assert.ok(files.length < 11000, `the file list holds ${files.length} characters`);
+  assert.match(files, /\n\d+ older files left out to keep this list short; the manifest lists every one\.\n/);
+  assert.ok(files.includes("file-3999.txt"), "the newest file is listed");
+  assert.ok(!files.includes("file-0.txt"), "the oldest file is left out");
+});
+
+test("a session with hundreds of sub-agent files names a few and keeps its summaries and events", async (t) => {
+  const session = writeSession(t, [
+    user("Start the work."),
+    { type: "system", subtype: "compact_boundary", timestamp: "2026-11-01T10:00:02.000Z", content: "Conversation compacted" },
+    user("This session is being continued. Summary: the marker-summary text.", { isCompactSummary: true }),
+    user("Carry on."),
+    assistant([{ type: "text", text: "The marker-event answer." }])
+  ]);
+  const subagents = path.join(path.dirname(session.transcript), SESSION_ID, "subagents");
+  fs.mkdirSync(subagents, { recursive: true });
+  for (let index = 0; index < 400; index += 1) {
+    const name = `agent-a${String(index).padStart(16, "0")}`;
+    fs.writeFileSync(path.join(subagents, `${name}.jsonl`), `${JSON.stringify({ ...user("Do one thing."), isSidechain: true })}\n`, "utf8");
+    fs.writeFileSync(path.join(subagents, `${name}.meta.json`), JSON.stringify({ agentType: "worker", description: `task ${index}` }), "utf8");
+  }
+  const summary = await read(session);
+  const handoff = renderHandoff(buildManifest(summary, TARGET, { toolVersion: "2.0.0", now: FIXED_NOW }), summary.excerpts);
+  assert.ok(handoff.length <= 120000, `${handoff.length} characters`);
+  const record = handoff.slice(handoff.indexOf("\n## Where the full record is\n"), handoff.indexOf("\n## Fidelity\n"));
+  assert.ok(record.length < 20000, `the record section holds ${record.length} characters`);
+  assert.ok(record.includes("and 392 more of this kind; the manifest lists every one"));
+  assert.ok(handoff.includes("marker-summary text"), "the compaction summary is kept");
+  assert.ok(handoff.includes("marker-event answer"), "the recent activity is kept");
+  assert.ok(!handoff.includes("left out to keep this document within"), "nothing is left out");
 });
